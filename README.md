@@ -2,14 +2,14 @@
 
 ![重要度順に並んだ Issue 一覧](docs/images/gh-issues-triage-screenshot.png)
 
-GitHub リポジトリの Issue を見比べ、次に開発する仕様整理の候補を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
+GitHub リポジトリの Issues を見比べ、次に開発すべき候補を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
 
-TypeSafe の Jev に Issue の番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
+TypeSafe AI Jev に Issue の番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
 
 | やりたいこと | コマンド |
 | --- | --- |
-| 端末で Issue を見比べる | `gh-issues-triage owner/repo` |
-| AI エージェントやスクリプトで候補を1件取得する | `gh-issues-triage next owner/repo --format json` |
+| Issue 一覧表示 | `gh-issues-triage owner/repo` |
+| 候補を1件取得する | `gh-issues-triage next owner/repo --format json` |
 
 ## 構成
 
