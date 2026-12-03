@@ -17,7 +17,7 @@ TypeSafe AI Jev に Issue の番号・タイトル・本文を送り、重要度
 
 ## インストール
 
-Apple Silicon Mac 用（`macos-aarch64`）と ARM64 Linux 用（`linux-aarch64`）のバイナリを配布しています。該当するアーカイブを展開し、中の `gh-issues-triage` を `PATH` の通ったディレクトリに置きます。[GitHub Releases](https://github.com/tkumata/gh-issues-triage/releases)
+Apple Silicon Mac 用（`macos-aarch64`）、ARM64 Linux 用（`linux-aarch64`）、x86_64 Debian 12 用（`linux-x86_64`）のバイナリを配布しています。該当するアーカイブを展開し、中の `gh-issues-triage` を `PATH` の通ったディレクトリに置きます。[GitHub Releases](https://github.com/tkumata/gh-issues-triage/releases)
 
 ソースからインストールする場合は、Rust 1.100 以上を用意し、このリポジトリのディレクトリで次を実行します。
 

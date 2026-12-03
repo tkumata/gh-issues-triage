@@ -118,6 +118,8 @@ jobs:
             platform: macos-aarch64
           - runner: ubuntu-24.04-arm
             platform: linux-aarch64
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -125,9 +127,19 @@ jobs:
           ref: ${{ github.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'linux-x86_64'
 
       - name: Build release binary
+        if: matrix.platform != 'linux-x86_64'
         run: cargo build --release --locked
+
+      - name: Build and check Debian x86_64 binary
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
+            rust:1-bookworm cargo build --release --locked
+          docker run --rm --volume "$GITHUB_WORKSPACE/target/release:/release:ro" \
+            debian:bookworm-slim /release/gh-issues-triage --help
 
       - name: Package binary
         env:
