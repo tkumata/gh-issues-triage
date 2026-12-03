@@ -1,133 +1,100 @@
 # GitHub Issues Triage
 
-![gh-issues-triage-screenshot](./docs/images/gh-issues-triage-screenshot.png)
+![重要度順に並んだ Issue 一覧](docs/images/gh-issues-triage-screenshot.png)
 
-GitHub Issues の最新 100 件を取得し、Jev で重要度順に並べる TUI / CLI ツールです。次に開発すべき課題やアイデアを手元のターミナルでさくっと拾うことができます。
+GitHub リポジトリの Issue を見比べ、次に開発する仕様整理の候補を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
 
-## Architecture
+TypeSafe の Jev に Issue の番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
 
-![architecture](./docs/images/gh-issues-triage-architecture.png)
-
-private repository を使う場合は、GitHub App を対象 repository に install し、App の `Issues: Read` 権限を設定してください。
-
-## Environment
-
-- Rust 1.100 以上 (edition 2024)
-- `reqwest` crate
-- `GITHUB_CLIENT_ID`: GitHub App client ID (token 更新と Device Flow 用)
-- `TYPESAFE_API_KEY`: TypeSafe Jev API key (Issue triage 用)
-
-認証には GitHub App の Device Flow を、Issue の取得には GitHub REST API を使います。
-
-## How to Use
-
-```shell
-export GITHUB_CLIENT_ID='<GitHub App client ID>'
-export TYPESAFE_API_KEY='<TypeSafe API key>'
-gh-issues-triage owner/repo
-
-# リポジトリから実行する場合
-cargo run -- owner/repo
-
-# AI エージェントのスキルから呼び出す時
-gh-issues-triage next owner/repo --format json
-```
-
-認証情報がない場合は Device Flow の確認 URL とコードを表示します。認証情報は macOS Keychain または Linux Secret Service に保存されます。
-
-保存済み access token が失効した場合は refresh token で自動更新します。refresh token がないか拒否された場合は Device Flow を開始します。更新時に `client credentials were rejected` が返った場合も、理由を表示して Device Flow での再認証へ一度だけ進みます。
-
-Keychain の項目を手動で削除する必要はありません。表示されたコードで再認証すると、新しい認証情報を保存して Issue 取得を一度だけ再試行します。再認証にも失敗した場合は、失敗した認証段階を示して終了します。PAT と平文ファイルは使用しません。
-
-repository 指定では、GitHub の open Issue を新しい順に最大 100 件取得し、pull request を除外します。
-
-全 Issue を 1 回の TypeSafe Jev リクエストで重要度判定、ブランチ名の分類、着手可能度の判定を行い、端末幅に合わせたテーブルで表示します。
-
-テーブルは、重要度、Ready、番号、Author、Assignees、日付、Issue title を表示します。
-
-テーブル行をクリックすると本文を開きます。長い値は折り返し、マウスホイールで一覧全体をスクロールします。
-
-マウスオーバーで対象行を仮選択します。
-
-初期表示は重要度降順です。
-
-重要度・番号・Author・日付の見出しをクリックすると並べ替えます (ソートします)。同じ列の再クリックで方向を反転し、別の列は昇順から開始します。同値は GitHub の取得順を維持し、Author の欠損は常に末尾です。
-
-日付は作成日時を JST の `YYYY-MM-DD` で表示します。
-
-一覧下部には、`HELP`、`QUIT`、`SEARCH` を配置します。
-
-| 一覧の操作 | 動作 |
+| やりたいこと | コマンド |
 | --- | --- |
-| `HELP` クリック / `h` | ヘルプを開く |
-| `QUIT` クリック / `q` | アプリを終了する |
-| `SEARCH` クリック / `s` | 検索ダイアログを開く |
+| 端末で Issue を見比べる | `gh-issues-triage owner/repo` |
+| AI エージェントやスクリプトで候補を1件取得する | `gh-issues-triage next owner/repo --format json` |
 
-検索方法については、検索語を入力して `Search` をクリックします。タイトルと本文を、空白区切りの AND 部分一致で検索します。ASCII 英字の大文字と小文字は区別しません。空文字または空白だけで検索すると、取得済み全件へ戻ります。
+## 構成
 
-検索後もソート条件を維持します。追加の API 呼び出しは行いません。
+![構成図](docs/images/gh-issues-triage-architecture.png)
 
-`Close` で閉じた場合、入力中の検索語は破棄します。
+## インストール
 
-長文はダイアログ内をホイールでスクロールできます。
+Apple Silicon Mac 用（`macos-aarch64`）と ARM64 Linux 用（`linux-aarch64`）のバイナリを配布しています。該当するアーカイブを展開し、中の `gh-issues-triage` を `PATH` の通ったディレクトリに置きます。[GitHub Releases](https://github.com/tkumata/gh-issues-triage/releases)
 
-`Close` で一覧へ戻ります。
+ソースからインストールする場合は、Rust 1.100 以上を用意し、このリポジトリのディレクトリで次を実行します。
 
-ダイアログはクリックとホイールで操作し、検索入力には文字入力・貼り付け・Backspace を使います。
-
-ブランチ作成を使う場合、ローカルプロジェクト群の親ディレクトリを設定します。
-
-```shell
-gh-issues-triage config set-root /absolute/path/to/projects
+```sh
+cargo install --locked --path .
 ```
 
-対象ディレクトリは `<root>/repo` です。本文ダイアログの `Create branch` をクリックすると、対象のローカル `main` から作成して切り替えます。同名ブランチは上書きしません。失敗した場合は理由を表示します。
+## 初回設定と起動
 
-許可済みの refactor / fix / feat / chore / docs の `issue-<number>` を照合します。
+1. GitHub App の設定で `Enable Device Flow` を有効にし、リポジトリ権限の `Issues` に読み取り権限を設定します。非公開リポジトリを使う場合は、対象リポジトリに App をインストールし、そのリポジトリを閲覧できるアカウントで認証します。[GitHub App の設定](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration)・[ユーザーとしての認証](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user)
+2. GitHub App の Client ID と TypeSafe の API キーを環境変数に設定します。`owner/repo` は対象の「ユーザー名または組織名/リポジトリ名」に置き換えます。
 
-リモートだけに存在するブランチと独自名は対象外です。root 未設定などで確認できない場合も、理由を表示して一覧を継続します。
+   ```sh
+   export GITHUB_CLIENT_ID='<GitHub App の Client ID>'
+   export TYPESAFE_API_KEY='<TypeSafe の API キー>'
+   gh-issues-triage owner/repo
+   ```
 
-Ready は、重要度とは独立した仕様整理への着手可能度です。具体的な動作や問題が分かれば `Yes`、機能の核心が不明なら `Needs information`、
-仕様整理前の事実調査が不可欠なら `Needs investigation` とします。実装への着手可否は判定しません。
+3. 認証案内が表示されたら、ブラウザで表示された URL を開き、コードを入力します。認証が完了すると Issue の取得が始まります。
 
-## Next Issue (JSON)
+GitHub のトークンは macOS のキーチェーンまたは Linux の Secret Service に保存されます。アクセストークンの失効時は、保存済みのリフレッシュトークンで更新します。再認証を求められたら、表示された URL とコードを使います。
 
-```shell
+## 一覧で候補を探す
+
+一覧は重要度の高い順に表示されます。仕様整理を始められる候補を探すときは、`Ready` 列を確認します。
+
+| Ready | 判定の意味 |
+| --- | --- |
+| `Yes` | 求める動作や起きている問題が具体的で、仕様整理を始められる |
+| `Needs information` | 要望の中心となる動作や条件が不明で、追加説明が必要 |
+| `Needs investigation` | 仕様を整理する前に事実を調べる必要がある |
+
+候補を探すには、以下の操作で絞り込みが可能です。
+
+| 操作 | 動作 |
+| --- | --- |
+| Issue の行をクリック | 本文とブランチ名の候補を表示 |
+| 重要度・番号・Author・日付の見出しをクリック | その列で並べ替え。同じ見出しをもう一度押すと順序を反転 |
+| `SEARCH` または `s` | 検索欄を開く |
+| マウスホイール | 一覧や本文をスクロール |
+| `HELP` または `h` | ヘルプを表示 |
+| `QUIT` または `q` | 終了 |
+
+検索語を入力し、`Search` をクリックします。空白で区切った語がすべてタイトルまたは本文に含まれる Issue を、取得済みの一覧から表示します。空欄で検索すると絞り込みを解除します。本文やヘルプから一覧に戻るには `Close` をクリックします。
+
+### Issue からローカルブランチを作る
+
+ローカルにクローンしたリポジトリの親ディレクトリを、既存の絶対パスで設定します。たとえば `owner/repo` のクローンが `/path/to/dev_dir/repo` にある場合は、次のように設定します。
+
+```sh
+gh-issues-triage config set-root /path/to/dev_dir
+```
+
+一覧で Issue を開き、`Create branch` をクリックします。ローカルの `main` から `fix/issue-42` のようなブランチを作って切り替えます。同名ブランチがある場合はエラーを表示します。
+
+## 候補を JSON で1件取得する
+
+```sh
 gh-issues-triage next owner/repo --format json
-
-# リポジトリから実行する場合
-cargo run -- next owner/repo --format json
 ```
 
-最新の open Issue 最大100件 (pull request を除外) から、仕様整理に着手可能 (Ready が `Yes`) で重要度が最も高い1件を返します。
-
-同点の場合は GitHub の取得順 (作成日時の新しい順) を維持します。古い Issue を含む全件からの選択ではありません。
-
-標準出力は、末尾に改行を付けた単一行の JSON です。
+一覧と同じ取得範囲から、`Ready` が `Yes` で最も重要度が高い Issue を返します。同点の場合は、GitHub から取得した順序を優先します。
 
 ```json
-{"repository":"owner/repo","number":42,"title":"保存処理の修正","body":"再現条件と完了条件。","score":3.6,"readiness":"Yes","branch_name":"fix/issue-42"}
+{"repository":"owner/repo","number":42,"title":"保存処理の修正","body":"保存ボタンを押すとエラーが出る。","score":3.6,"readiness":"Yes","branch_name":"fix/issue-42"}
 ```
 
-`branch_name` は、選択した Issue の分類と番号から`<prefix>/issue-<number>` の命名規則で生成した候補1件です。
-ブランチの存在や作成可否は確認しません。
+標準出力は1行の JSON です。候補がなければ `null` を出力して正常終了します。認証案内とエラーは標準エラー出力に表示し、終了コードは引数の誤りで `2`、処理の失敗で `1` です。`branch_name` は名前の候補です。このコマンドはプロジェクトルートの設定を使わずに実行できます。
 
-JSON の項目は `repository`、`number`、`title`、`body`、`score`、`readiness`、`branch_name` です。
+## 関連資料
 
-本文なしは空文字で返します。重要度は丸めません。該当する Issue がない場合は `null` を返し、終了コード `0` で終了します。
+- [要求定義](docs/current/REQUIREMENTS.md)
+- [仕様](docs/current/SPECIFICATIONS.md)
+- [設計](docs/current/DESIGN.md)
+- [構成図](docs/images/gh-issues-triage-architecture.png)
 
-入力不正は終了コード `2`、認証・取得・判定・出力の失敗は終了コード `1` です。失敗を `null` へ置き換えません。
+## Issue の書き方のコツ
 
-認証方式と環境変数は一覧コマンドと共通です。
-
-認証案内とエラーは標準エラー出力へ出します。
-
-JSON はパイプやリダイレクトで取得できます。
-
-端末幅やプロジェクトルートの設定は不要です。
-
-ローカルブランチの有無は選択に影響せず、Issue やブランチは変更しません。
-
-## Documents
-
-[要求定義](docs/current/REQUIREMENTS.md)、[仕様](docs/current/SPECIFICATIONS.md)、[設計](docs/current/DESIGN.md)を参照してください。
+- 機能の要望では、何をできるようにしたいかを具体的に書きます。例えば「一覧を CSV に出力したい」の場合、CSV の列などは仕様整理の段階で決めればいいものなので書かなくて問題ないです。「一覧」を「CSV」に「出力」すると明確になっているので、Ready が Yes になります。
+- 不具合の報告では、何をしたときに何が起きたかを書きます。例えば「タイトル画面で xxx を選択すると、xxx を表示して操作不能になる」など。
