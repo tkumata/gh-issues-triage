@@ -77,42 +77,7 @@ pub(crate) fn render_search_input(query: &str, width: usize) -> (String, usize) 
     (text, cursor)
 }
 
-pub(crate) const HELP_TEXT: &str = "一覧画面の操作
-
-HELP / h: ヘルプを開く
-QUIT / q: アプリを終了
-SEARCH / s: 検索を開く
-マウスオーバー: Issue を仮選択
-Issue 行をクリック: 本文とブランチ作成ボタンを表示
-マウスホイール: 一覧全体をスクロール
-重要度・番号・Author・日付の見出し: 並べ替え
-
-ダイアログの操作
-
-Close: 一覧へ戻る
-本文とヘルプの内容: マウスホイールでスクロール
-Create branch: 表示中の Issue のブランチを作成
-Ctrl+C: アプリを終了
-
-検索方法
-
-入力欄に検索語を入力し、Search をクリック
-Backspace: 末尾の文字を削除
-空白区切りの AND 検索。語順は不問
-タイトルと本文を検索。ASCII 英字の大小は区別しない
-空欄・空白だけの検索: 絞り込みを解除
-Close: 入力した検索語を破棄して戻る
-
-表示の意味
-
-重要度: 0 (低) ～ 4 (高)
-番号 + 🌿: ブランチあり
-番号のみ: ブランチなし
-番号 + ?: 確認不能
-Ready: 仕様整理への着手可能度
-Yes: 着手可能
-Needs information: 情報の追加が必要
-Needs investigation: 事前調査が必要";
+const HELP_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/help.txt"));
 
 pub(crate) struct Dialog {
     pub(crate) left: usize,
@@ -122,7 +87,12 @@ pub(crate) struct Dialog {
     pub(crate) width: usize,
     title: String,
     buttons: Vec<&'static str>,
-    content: Vec<String>,
+    content: Vec<DialogLine>,
+}
+
+struct DialogLine {
+    text: String,
+    width: usize,
 }
 
 impl Dialog {
@@ -143,6 +113,12 @@ impl Dialog {
             text,
             buttons,
         )
+    }
+
+    pub(crate) fn help(width: usize, height: usize) -> Result<Self, DisplayError> {
+        let mut dialog = Self::new(width, height, "Help", "", &[CLOSE_BUTTON])?;
+        dialog.content = wrap_help(HELP_TEXT, dialog.width - 4);
+        Ok(dialog)
     }
 
     pub(crate) fn search(width: usize, height: usize) -> Result<Self, DisplayError> {
@@ -191,6 +167,10 @@ impl Dialog {
             content: text
                 .lines()
                 .flat_map(|line| wrap_line(line, width - 4))
+                .map(|text| DialogLine {
+                    width: text.width(),
+                    text,
+                })
                 .collect(),
         })
     }
@@ -223,8 +203,12 @@ impl Dialog {
         lines.push(format!("│ {} │", pad_cell(&self.title, self.width - 4)));
         lines.push(format!("│{}│", pad_cell("", self.width - 2)));
         for row in 0..self.rows {
-            let text = self.content.get(scroll + row).map_or("", String::as_str);
-            lines.push(format!("│ {} │", pad_cell(text, self.width - 4)));
+            let (text, width) = self
+                .content
+                .get(scroll + row)
+                .map_or(("", 0), |line| (line.text.as_str(), line.width));
+            let padding = " ".repeat((self.width - 4).saturating_sub(width));
+            lines.push(format!("│ {text}{padding} │"));
         }
         lines.push(format!("│{}│", pad_cell("", self.width - 2)));
         let buttons = self
@@ -364,6 +348,101 @@ pub(crate) fn wrap_line(line: &str, width: usize) -> Vec<String> {
     }
     lines.push(current);
     lines
+}
+
+fn wrap_help(text: &str, width: usize) -> Vec<DialogLine> {
+    let mut rows = Vec::new();
+    let mut style = (false, false);
+    for line in text.trim_matches('\n').lines() {
+        let mut row_style = style;
+        let mut plain = String::new();
+        let mut changes = Vec::new();
+        let mut segments = line.split('\x1b');
+        plain.extend(
+            segments
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control()),
+        );
+        for segment in segments {
+            let Some((codes, text)) = segment.strip_prefix('[').and_then(|s| s.split_once('m'))
+            else {
+                continue;
+            };
+            for code in codes.split(';') {
+                match code {
+                    "" | "0" => style = (false, false),
+                    "1" => style.0 = true,
+                    "4" => style.1 = true,
+                    "22" => style.0 = false,
+                    "24" => style.1 = false,
+                    _ => {}
+                }
+            }
+            changes.push((plain.len(), style));
+            plain.extend(text.chars().filter(|c| !c.is_control()));
+        }
+
+        let plain = plain.trim_end_matches(' ');
+        let mut remaining = plain.trim_start_matches(' ');
+        let indent = (plain.len() - remaining.len()).min(width - 4);
+        let mut changes = changes.into_iter().peekable();
+        loop {
+            let offset = plain.len() - remaining.len();
+            let (visible, rest) = remaining.split_at(help_wrap_at(remaining, width - indent));
+            let visible = visible.trim_end_matches(char::is_whitespace);
+            let mut row = " ".repeat(indent);
+            let mut drawn_style = (false, false);
+            for (index, character) in visible.char_indices() {
+                while let Some((_, next_style)) = changes.next_if(|(at, _)| *at <= offset + index) {
+                    row_style = next_style;
+                }
+                if drawn_style != row_style {
+                    row.push_str(match row_style {
+                        (false, false) => "\x1b[0m",
+                        (true, false) => "\x1b[0;1m",
+                        (false, true) => "\x1b[0;4m",
+                        (true, true) => "\x1b[0;1;4m",
+                    });
+                    drawn_style = row_style;
+                }
+                row.push(character);
+            }
+            if drawn_style != (false, false) {
+                row.push_str("\x1b[0m");
+            }
+            rows.push(DialogLine {
+                text: row,
+                width: indent + visible.width(),
+            });
+            remaining = rest.trim_start_matches(char::is_whitespace);
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+    rows
+}
+
+fn help_wrap_at(line: &str, width: usize) -> usize {
+    if line.width() <= width {
+        return line.len();
+    }
+    let end = line
+        .char_indices()
+        .map(|(index, _)| index)
+        .take_while(|index| line.get(..*index).is_some_and(|part| part.width() <= width))
+        .last()
+        .unwrap_or_default();
+    let (fitting, rest) = line.split_at(end);
+    if rest.starts_with(char::is_whitespace) {
+        return end;
+    }
+    fitting
+        .rfind(char::is_whitespace)
+        .filter(|&at| at > 0)
+        .unwrap_or(end)
 }
 
 fn pad_cell(value: &str, width: usize) -> String {
@@ -817,6 +896,55 @@ mod tests {
         }
         assert!(Dialog::new(33, 24, "", "", &[CLOSE_BUTTON]).is_err());
         assert!(Dialog::new(80, 10, "", "", &[CLOSE_BUTTON]).is_err());
+    }
+
+    #[test]
+    fn help_wrap_preserves_indentation_words_and_styles() {
+        let rows = wrap_help("  \x1b[1mAB 日本語🌿\x1b[4mXYZ\n  続き\x1b[0m!", 10);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.text.as_str(), row.width))
+                .collect::<Vec<_>>(),
+            [
+                ("  \x1b[0;1mAB\x1b[0m", 4),
+                ("  \x1b[0;1m日本語🌿\x1b[0m", 10),
+                ("  \x1b[0;1;4mXYZ\x1b[0m", 5),
+                ("  \x1b[0;1;4m続き\x1b[0m!", 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn embedded_help_fits_the_dialog_at_supported_widths() {
+        for width in [34, 80, 120] {
+            let dialog = Dialog::help(width, 24);
+            assert!(dialog.is_ok());
+            let Ok(dialog) = dialog else {
+                return;
+            };
+            let first = dialog.lines(0).join("\n");
+            assert!(first.contains("\x1b[0;1mgh-issues-triage(1)\x1b[0m"));
+            assert!(first.contains("\x1b[0;1mNAME\x1b[0m"));
+            assert!(first.contains("\x1b[0;1mSYNOPSIS\x1b[0m"));
+            for text in [
+                "一覧画面の操作",
+                "\x1b[0;4mh\x1b[0m",
+                "🌿",
+                "事前調査が必要",
+            ] {
+                assert!(dialog.content.iter().any(|row| row.text.contains(text)));
+            }
+            let last = dialog.lines(dialog.max_scroll()).join("\n");
+            assert!(last.contains("\x1b[0;4mgh-issues-triage(1)\x1b[0m"));
+            for scroll in 0..=dialog.max_scroll() {
+                for row in dialog.lines(scroll) {
+                    let plain = ["0", "0;1", "0;4", "0;1;4", "7", "27"]
+                        .iter()
+                        .fold(row, |row, code| row.replace(&format!("\x1b[{code}m"), ""));
+                    assert_eq!(plain.width(), dialog.width);
+                }
+            }
+        }
     }
 
     #[test]

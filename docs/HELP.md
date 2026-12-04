@@ -1,0 +1,71 @@
+---
+title: gh-issues-triage
+section: 1
+header: " "
+---
+
+**gh-issues-triage(1)**
+
+# NAME
+
+**gh-issues-triage** - GitHub Issues の優先順位を調べる
+
+# SYNOPSIS
+
+| **gh-issues-triage** `<owner>/<repo>`
+| **gh-issues-triage next** `<owner>/<repo> --format json`
+| **gh-issues-triage config set-root** `<absolute-directory>`
+| **gh-issues-triage** `--help`
+
+# DESCRIPTION
+
+GitHub リポジトリの Issue を重要度順に表示する。
+`next` は着手可能な Issue のうち、最も重要度が高い候補を JSON で返す。
+`config set-root` は、ローカルリポジトリの親ディレクトリを設定する。
+
+## 一覧画面の操作
+
+- **HELP** ボタン / *h*　ヘルプを開く
+- **QUIT** ボタン / *q*　アプリを終了
+- **SEARCH** ボタン / *s*　検索を開く
+- マウスオーバー　Issue を仮選択
+- Issue 行をクリック　本文とブランチ作成ボタンを表示
+- マウスホイール　一覧全体をスクロール
+- 重要度・番号・Author・日付の見出し　並べ替え
+
+## ダイアログの操作
+
+- **Close**　一覧へ戻る
+- 本文とヘルプの内容　マウスホイールでスクロール
+- **Create branch**　表示中の Issue のブランチを作成
+- *Ctrl+C*　アプリを終了
+
+## 検索方法
+
+- 入力欄に検索語を入力し、**Search** をクリック
+- *Backspace*　末尾の文字を削除
+- 空白区切りの AND 検索。語順は不問
+- タイトルと本文を検索。ASCII 英字の大小は区別しない
+- 空欄・空白だけの検索　絞り込みを解除
+- **Close**　入力した検索語を破棄して戻る
+
+## 表示の意味
+
+- **重要度**　0 (低) ～ 4 (高)
+- 番号 + 🌿　ブランチあり
+- 番号のみ　ブランチなし
+- 番号 + ?　確認不能
+- **Ready**　仕様整理への着手可能度
+- **Yes**　着手可能
+- **Needs information**　情報の追加が必要
+- **Needs investigation**　事前調査が必要
+
+# SEE ALSO
+
+*git*(1)
+
+プロジェクト README
+
+`https://github.com/tkumata/gh-issues-triage#readme`
+
+*gh-issues-triage(1)*
