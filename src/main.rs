@@ -27,7 +27,7 @@ use model::{
     IssueSort, RankedIssue, RepositoryRef, SortColumn, branch_name, next_ready_issue, search_issues,
 };
 use presentation::{
-    CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, HELP_TEXT, LIST_BUTTONS, RenderedTable,
+    CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable,
     render_issue_table, render_next_json, render_search_input, render_search_results,
     search_button_start, terminal_height, terminal_width,
 };
@@ -803,8 +803,7 @@ fn run_branch_actions(
         match list_action(input, height) {
             Some(b'q') => break,
             Some(b'h') => {
-                let dialog = Dialog::new(width, height, "Help", HELP_TEXT, &[CLOSE_BUTTON])
-                    .map_err(|error| error.to_string())?;
+                let dialog = Dialog::help(width, height).map_err(|error| error.to_string())?;
                 draw_list_view(&mut stdout, &table, &mut list, height, true)?;
                 if show_dialog(&dialog, &mut stdin, &mut stdout, &mut input_state)?
                     == DialogResult::Quit
