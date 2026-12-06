@@ -24,7 +24,8 @@ Apple Silicon Mac 用（`macos-aarch64`）、ARM64 Linux 用（`linux-aarch64`�
 macOS では `brew install pandoc groff`、Debian や Ubuntu では `apt install pandoc groff` で用意できます。配布済みバイナリは両ツールなしで動作します。このリポジトリのディレクトリで次を実行します。
 
 ```sh
-cargo install --locked --path .
+cargo install cargo-deny --locked
+make install
 ```
 
 ## 初回設定と起動
