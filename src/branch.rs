@@ -425,22 +425,18 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn reads_local_issue_branches_without_main_or_worktree_changes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = temp_dir()?;
-        let repo = root.join("repo");
-        fs::create_dir(&repo)?;
-        run(&repo, &["init", "--initial-branch=work"])?;
-        run(&repo, &["config", "user.email", "test@example.com"])?;
-        run(&repo, &["config", "user.name", "Test"])?;
+    fn prepare_issue_branch_repository(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        fs::create_dir(repo)?;
+        run(repo, &["init", "--initial-branch=work"])?;
+        run(repo, &["config", "user.email", "test@example.com"])?;
+        run(repo, &["config", "user.name", "Test"])?;
         run(
-            &repo,
+            repo,
             &["remote", "add", "origin", "git@github.com:owner/repo.git"],
         )?;
         fs::write(repo.join("file"), "initial")?;
-        run(&repo, &["add", "file"])?;
-        run(&repo, &["commit", "-m", "initial"])?;
+        run(repo, &["add", "file"])?;
+        run(repo, &["commit", "-m", "initial"])?;
         for name in [
             "docs/issue-42",
             "fix/issue-420",
@@ -452,13 +448,22 @@ mod tests {
             "fix/issue-+49",
             "fix/issue-50-extra",
         ] {
-            run(&repo, &["branch", name])?;
+            run(repo, &["branch", name])?;
         }
         run(
-            &repo,
+            repo,
             &["update-ref", "refs/remotes/origin/fix/issue-46", "HEAD"],
         )?;
         fs::write(repo.join("file"), "uncommitted")?;
+        Ok(())
+    }
+
+    #[test]
+    fn reads_local_issue_branches_without_main_or_worktree_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir()?;
+        let repo = root.join("repo");
+        prepare_issue_branch_repository(&repo)?;
         let before = run(&repo, &["status", "--porcelain"])?;
         let refs_before = run(&repo, &["for-each-ref", "--format=%(refname)"])?;
         let reference = RepositoryRef {

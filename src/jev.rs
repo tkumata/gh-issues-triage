@@ -413,20 +413,17 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires TYPESAFE_API_KEY; sends a live TypeSafe request"]
-    fn live_readiness_boundaries() -> Result<(), String> {
-        let cases = [
-            (
-                45,
-                "Rust 向け依存関係チェッカーを作ろう",
-                "ソースの依存関係を決定論的にチェックできるようにしたい。",
-                Readiness::NeedsInformation,
-            ),
-            (
-                47,
-                "ループのトリガーを構築する",
-                r#"本プロジェクトの loop のトリガーをユーザプロンプトから GitHub Issues に変更する。
+    const LIVE_READINESS_CASES: [(u64, &str, &str, Readiness); 10] = [
+        (
+            45,
+            "Rust 向け依存関係チェッカーを作ろう",
+            "ソースの依存関係を決定論的にチェックできるようにしたい。",
+            Readiness::NeedsInformation,
+        ),
+        (
+            47,
+            "ループのトリガーを構築する",
+            r#"本プロジェクトの loop のトリガーをユーザプロンプトから GitHub Issues に変更する。
 
 これにより課題、要望等を GitHub Issues に集約できドキュメントが散らからないことが期待できる。
 
@@ -446,65 +443,69 @@ mod tests {
 ## アーキテクチャ図
 
 <img width="2106" height="1382" alt="Image" src="https://github.com/user-attachments/assets/7008c027-6622-40ea-9cf6-2d80068638dd" />"#,
-                Readiness::Yes,
-            ),
-            (
-                1001,
-                "Issue 一覧を CSV でエクスポートしたい",
-                "他の集計ツールで Issue を分析したい。出力項目、完了条件、実装方法は仕様整理で決めたい。",
-                Readiness::Yes,
-            ),
-            (
-                1002,
-                "Issue 一覧が時々空になる問題を解消したい",
-                "open Issue が存在するのに一覧が空になることがある。再現手順と原因はまだ不明。仕様整理で確認事項と調査方針をまとめたい。",
-                Readiness::Yes,
-            ),
-            (
-                1003,
-                "検索を改善したい",
-                "もっと使いやすくしたい。",
-                Readiness::NeedsInformation,
-            ),
-            (
-                1004,
-                "Issue 一覧を JSON ファイルへ保存できるようにする",
-                "",
-                Readiness::Yes,
-            ),
-            (
-                1005,
-                "Rust モジュール間の循環依存を検出したい",
-                "モジュール間の依存が循環している場合に検出し、循環経路を表示したい。解析方法と対象ディレクトリは仕様整理で決めたい。",
-                Readiness::Yes,
-            ),
-            (
-                1006,
-                "Rust 向け依存関係チェッカーを作る",
-                "crate の依存関係に既知の脆弱性がある場合に検出して、該当 crate と脆弱性を一覧にしたい。",
-                Readiness::Yes,
-            ),
-            (
-                1007,
-                "外部 API 廃止に伴う移行要求の整理",
-                "対象は連携中の Example API、目的は廃止による連携停止の防止。廃止の噂があるが未確認で、公式の廃止告知の有無を先に調査する必要がある。告知がなければ移行は不要なため、事実確認が済むまで移行の仕様整理には着手できない。",
-                Readiness::NeedsInvestigation,
-            ),
-            (
-                1008,
-                "廃止の噂があるサービスを調査して対応したい",
-                "対象のサービス名、利用している機能、望む対応が不明で依頼者への確認が必要。廃止の事実調査も仕様整理前に必要。",
-                Readiness::NeedsInformation,
-            ),
-        ];
+            Readiness::Yes,
+        ),
+        (
+            1001,
+            "Issue 一覧を CSV でエクスポートしたい",
+            "他の集計ツールで Issue を分析したい。出力項目、完了条件、実装方法は仕様整理で決めたい。",
+            Readiness::Yes,
+        ),
+        (
+            1002,
+            "Issue 一覧が時々空になる問題を解消したい",
+            "open Issue が存在するのに一覧が空になることがある。再現手順と原因はまだ不明。仕様整理で確認事項と調査方針をまとめたい。",
+            Readiness::Yes,
+        ),
+        (
+            1003,
+            "検索を改善したい",
+            "もっと使いやすくしたい。",
+            Readiness::NeedsInformation,
+        ),
+        (
+            1004,
+            "Issue 一覧を JSON ファイルへ保存できるようにする",
+            "",
+            Readiness::Yes,
+        ),
+        (
+            1005,
+            "Rust モジュール間の循環依存を検出したい",
+            "モジュール間の依存が循環している場合に検出し、循環経路を表示したい。解析方法と対象ディレクトリは仕様整理で決めたい。",
+            Readiness::Yes,
+        ),
+        (
+            1006,
+            "Rust 向け依存関係チェッカーを作る",
+            "crate の依存関係に既知の脆弱性がある場合に検出して、該当 crate と脆弱性を一覧にしたい。",
+            Readiness::Yes,
+        ),
+        (
+            1007,
+            "外部 API 廃止に伴う移行要求の整理",
+            "対象は連携中の Example API、目的は廃止による連携停止の防止。廃止の噂があるが未確認で、公式の廃止告知の有無を先に調査する必要がある。告知がなければ移行は不要なため、事実確認が済むまで移行の仕様整理には着手できない。",
+            Readiness::NeedsInvestigation,
+        ),
+        (
+            1008,
+            "廃止の噂があるサービスを調査して対応したい",
+            "対象のサービス名、利用している機能、望む対応が不明で依頼者への確認が必要。廃止の事実調査も仕様整理前に必要。",
+            Readiness::NeedsInformation,
+        ),
+    ];
+
+    #[test]
+    #[ignore = "requires TYPESAFE_API_KEY; sends a live TypeSafe request"]
+    fn live_readiness_boundaries() -> Result<(), String> {
         let api_key = typesafe_api_key().map_err(|error| error.to_string())?;
         let client = crate::http_client().map_err(|error| error.to_string())?;
-        let issues = cases
+        let issues = LIVE_READINESS_CASES
             .iter()
             .map(|(number, title, body, _)| issue(*number, title, body))
             .collect();
         let ranked = triage_issues(&client, &api_key, issues).map_err(|error| error.to_string())?;
-        for (number, _, _, expected) in cases {
+        for (number, _, _, expected) in LIVE_READINESS_CASES {
             let actual = ranked
                 .iter()
                 .find(|item| item.issue.number == number)
@@ -527,61 +528,40 @@ mod tests {
     }
 
     #[test]
-    fn validates_score_edges_and_rejects_bad_answers() {
+    fn accepts_score_edges_and_rounded_probabilities() {
         for score in [0.0, 4.0] {
             assert!(matches!(
                 validate_score_answer(&valid_answer(score)),
                 Ok(actual) if actual.to_bits() == score.to_bits()
             ));
         }
-        for answer in [json!({"type":"choice"}), valid_answer(4.1), {
-            let mut value = valid_answer(2.0);
-            let changed = value.get_mut("confidence").is_some_and(|confidence| {
-                *confidence = json!(1.1);
-                true
-            });
-            assert!(changed);
-            value
-        }] {
-            assert!(validate_score_answer(&answer).is_err());
-        }
-        let mut wrong_legend = valid_answer(2.0);
-        let changed = wrong_legend
-            .pointer_mut("/legend/2")
-            .is_some_and(|criterion| {
-                *criterion = json!("different");
-                true
-            });
-        assert!(changed);
-        assert!(validate_score_answer(&wrong_legend).is_err());
-        let mut wrong_probabilities = valid_answer(2.0);
-        let changed = wrong_probabilities
-            .pointer_mut("/probabilities/3")
-            .is_some_and(|probability| {
-                *probability = json!(0.9);
-                true
-            });
-        assert!(changed);
-        assert!(validate_score_answer(&wrong_probabilities).is_err());
         let mut rounded_answer = valid_answer(1.0);
-        let changed = rounded_answer
+        *rounded_answer
             .get_mut("probabilities")
-            .is_some_and(|probabilities| {
-                *probabilities = json!({ "0": 0.33, "1": 0.33, "2": 0.33, "3": 0.0, "4": 0.0 });
-                true
-            });
-        assert!(changed);
+            .expect("the valid score fixture contains probabilities") =
+            json!({ "0": 0.33, "1": 0.33, "2": 0.33, "3": 0.0, "4": 0.0 });
         assert!(matches!(
             validate_score_answer(&rounded_answer),
             Ok(actual) if actual.to_bits() == 1.0_f64.to_bits()
         ));
-        let mut wrong_weighted_score = valid_answer(2.0);
-        let changed = wrong_weighted_score.get_mut("score").is_some_and(|score| {
-            *score = json!(3.0);
-            true
-        });
-        assert!(changed);
-        assert!(validate_score_answer(&wrong_weighted_score).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_and_inconsistent_score_answers() {
+        assert!(validate_score_answer(&json!({"type":"choice"})).is_err());
+        assert!(validate_score_answer(&valid_answer(4.1)).is_err());
+        for (field, invalid) in [
+            ("/confidence", json!(1.1)),
+            ("/legend/2", json!("different")),
+            ("/probabilities/3", json!(0.9)),
+            ("/score", json!(3.0)),
+        ] {
+            let mut answer = valid_answer(2.0);
+            *answer
+                .pointer_mut(field)
+                .expect("field exists in score fixture") = invalid;
+            assert!(validate_score_answer(&answer).is_err(), "accepted {field}");
+        }
     }
 
     #[test]

@@ -125,14 +125,22 @@ fn device_authorize(
     Ok(credentials)
 }
 
+struct CredentialRenewal<Refresh, Authorize> {
+    refresh: Refresh,
+    authorize: Authorize,
+}
+
 fn fetch_authenticated_issues(
     stored: Option<&credentials::Credentials>,
     notice: &mut dyn Write,
     mut fetch: impl FnMut(&str) -> Result<Vec<model::Issue>, GithubError>,
-    refresh: impl FnOnce(&str) -> Result<auth::TokenSet, AuthError>,
-    authorize: impl FnOnce(&mut dyn Write) -> Result<credentials::Credentials, AppError>,
+    renewal: CredentialRenewal<
+        impl FnOnce(&str) -> Result<auth::TokenSet, AuthError>,
+        impl FnOnce(&mut dyn Write) -> Result<credentials::Credentials, AppError>,
+    >,
     save: impl FnOnce(&credentials::Credentials) -> Result<(), CredentialError>,
 ) -> Result<Vec<model::Issue>, AppError> {
+    let CredentialRenewal { refresh, authorize } = renewal;
     let refresh_token = if let Some(stored) = stored {
         match fetch(&stored.access_token) {
             Ok(issues) => return Ok(issues),
@@ -182,11 +190,13 @@ fn load_ranked_issues(
         stored.as_ref(),
         notice,
         |token| fetch_issues(&client, token, repository, include_details),
-        |refresh_token| {
-            let client_id = auth::client_id()?;
-            auth::refresh_access_token(&client, &client_id, refresh_token)
+        CredentialRenewal {
+            refresh: |refresh_token: &str| {
+                let client_id = auth::client_id()?;
+                auth::refresh_access_token(&client, &client_id, refresh_token)
+            },
+            authorize: |notice: &mut dyn Write| device_authorize(&client, notice),
         },
-        |notice| device_authorize(&client, notice),
         credentials::save_credentials,
     )?;
     if issues.is_empty() {
@@ -245,14 +255,26 @@ fn raw_terminal(mut settings: libc::termios) -> libc::termios {
     settings
 }
 
+fn empty_terminal_settings() -> libc::termios {
+    // SAFETY: termios contains only integer fields and arrays of integers.
+    unsafe { std::mem::zeroed() }
+}
+
+fn set_terminal_settings(settings: &libc::termios) -> bool {
+    let settings = std::ptr::from_ref(settings);
+    // SAFETY: settings points to an initialized termios for the duration of the call.
+    let result = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, settings) };
+    result == 0
+}
+
 impl TerminalMode {
     fn enter() -> Result<Self, String> {
-        let mut original: libc::termios = unsafe { std::mem::zeroed() };
+        let mut original = empty_terminal_settings();
+        // SAFETY: the pointer refers to a writable termios for the duration of the call.
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &raw mut original) } != 0 {
             return Err("interactive terminal is unavailable".to_owned());
         }
-        let raw = raw_terminal(original);
-        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw const raw) } != 0 {
+        if !set_terminal_settings(&raw_terminal(original)) {
             return Err("cannot enter interactive terminal mode".to_owned());
         }
         Ok(Self {
@@ -262,46 +284,25 @@ impl TerminalMode {
     }
 
     fn restore(&mut self) -> Result<(), String> {
-        let mut first_error = None;
         let mut stdout = io::stdout();
-        if let Err(error) = stdout
+        let display_result = stdout
             .write_all(TERMINAL_RESTORE.as_bytes())
             .and_then(|()| stdout.flush())
-        {
-            first_error = Some(format!("cannot restore terminal display: {error}"));
+            .map_err(|error| format!("cannot restore terminal display: {error}"));
+        let input_restored = set_terminal_settings(&self.original);
+        display_result?;
+        if !input_restored {
+            return Err("cannot restore terminal input mode".to_owned());
         }
-        if unsafe {
-            libc::tcsetattr(
-                libc::STDIN_FILENO,
-                libc::TCSANOW,
-                std::ptr::addr_of!(self.original),
-            )
-        } != 0
-        {
-            first_error.get_or_insert_with(|| "cannot restore terminal input mode".to_owned());
-        }
-        if let Some(error) = first_error {
-            Err(error)
-        } else {
-            self.restored = true;
-            Ok(())
-        }
+        self.restored = true;
+        Ok(())
     }
 }
 
 impl Drop for TerminalMode {
     fn drop(&mut self) {
         if !self.restored {
-            let mut stdout = io::stdout();
-            let _ = stdout.write_all(TERMINAL_RESTORE.as_bytes());
-            let _ = stdout.flush();
-            unsafe {
-                libc::tcsetattr(
-                    libc::STDIN_FILENO,
-                    libc::TCSANOW,
-                    std::ptr::addr_of!(self.original),
-                );
-            }
+            let _ = self.restore();
         }
     }
 }
@@ -338,6 +339,14 @@ impl ListState {
         self.selected = None;
     }
 
+    fn filter_issues(&mut self, issues: &[RankedIssue], query: &str) -> Vec<RankedIssue> {
+        let mut visible = search_issues(issues, query);
+        self.sort.apply(&mut visible);
+        self.selected = None;
+        self.scroll = 0;
+        visible
+    }
+
     fn update_pointer(
         &mut self,
         input: ActionInput,
@@ -356,7 +365,7 @@ impl ListState {
             ),
             ActionInput::Hover { x, y } => (
                 self.scroll,
-                hovered_issue(table, x, y, self.scroll, viewport_rows, width),
+                self.issue_at(table, (x, y), viewport_rows, width),
             ),
             _ => return false,
         };
@@ -364,6 +373,23 @@ impl ListState {
         self.scroll = scroll;
         self.selected = selected;
         changed
+    }
+
+    fn issue_at(
+        &self,
+        table: &RenderedTable,
+        (x, y): (usize, usize),
+        viewport_rows: usize,
+        width: usize,
+    ) -> Option<usize> {
+        if !(1..=width).contains(&x) || !(1..=viewport_rows).contains(&y) {
+            return None;
+        }
+        let line = self.scroll.checked_add(y - 1)?;
+        table
+            .issues
+            .iter()
+            .position(|issue| issue.lines.contains(&line))
     }
 }
 
@@ -523,24 +549,6 @@ impl InputState {
     }
 }
 
-fn hovered_issue(
-    table: &RenderedTable,
-    x: usize,
-    y: usize,
-    scroll: usize,
-    viewport_rows: usize,
-    width: usize,
-) -> Option<usize> {
-    if x == 0 || x > width || y == 0 || y > viewport_rows {
-        return None;
-    }
-    let line = scroll.checked_add(y - 1)?;
-    table
-        .issues
-        .iter()
-        .position(|issue| issue.lines.contains(&line))
-}
-
 fn wheel_scroll(input: ActionInput, scroll: usize, max_scroll: usize) -> usize {
     match input {
         ActionInput::Wheel { down: true, .. } => scroll.saturating_add(1).min(max_scroll),
@@ -565,42 +573,6 @@ fn list_action(input: ActionInput, height: usize) -> Option<u8> {
         }
         _ => None,
     }
-}
-
-fn visible_lines(lines: &[String], scroll: usize, rows: usize) -> Vec<&str> {
-    lines
-        .iter()
-        .skip(scroll)
-        .take(rows)
-        .map(String::as_str)
-        .collect()
-}
-
-fn draw_view(
-    stdout: &mut impl Write,
-    lines: &[String],
-    scroll: usize,
-    viewport_rows: usize,
-    footer: &[String],
-    dimmed: bool,
-) -> Result<(), String> {
-    write!(stdout, "\x1b[2J\x1b[H").map_err(|error| error.to_string())?;
-    if dimmed {
-        write!(stdout, "\x1b[2m").map_err(|error| error.to_string())?;
-    }
-    let visible = visible_lines(lines, scroll, viewport_rows);
-    for row in 0..viewport_rows {
-        let line = visible.get(row).copied().unwrap_or("");
-        write!(stdout, "\x1b[{};1H\x1b[2K{line}", row + 1).map_err(|error| error.to_string())?;
-    }
-    for (index, line) in footer.iter().enumerate() {
-        let row = viewport_rows + index + 1;
-        write!(stdout, "\x1b[{row};1H\x1b[2K{line}").map_err(|error| error.to_string())?;
-    }
-    if dimmed {
-        write!(stdout, "\x1b[22m").map_err(|error| error.to_string())?;
-    }
-    stdout.flush().map_err(|error| error.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -728,14 +700,25 @@ fn draw_list_view(
     let max_scroll = table.text.lines().count().saturating_sub(viewport_rows);
     list.scroll = list.scroll.min(max_scroll);
     let highlighted = if dimmed { None } else { list.selected };
-    draw_view(
-        stdout,
-        &table.lines(highlighted),
-        list.scroll,
-        viewport_rows,
-        &footer,
-        dimmed,
-    )?;
+    let lines = table.lines(highlighted);
+    let frame = lines
+        .iter()
+        .skip(list.scroll)
+        .map(String::as_str)
+        .chain(std::iter::repeat(""))
+        .take(viewport_rows)
+        .chain(footer.iter().map(String::as_str));
+    write!(stdout, "\x1b[2J\x1b[H").map_err(|error| error.to_string())?;
+    if dimmed {
+        write!(stdout, "\x1b[2m").map_err(|error| error.to_string())?;
+    }
+    for (index, line) in frame.enumerate() {
+        write!(stdout, "\x1b[{};1H\x1b[2K{line}", index + 1).map_err(|error| error.to_string())?;
+    }
+    if dimmed {
+        write!(stdout, "\x1b[22m").map_err(|error| error.to_string())?;
+    }
+    stdout.flush().map_err(|error| error.to_string())?;
     Ok(viewport_rows)
 }
 
@@ -743,15 +726,13 @@ fn show_issue(
     create: impl FnOnce(&RankedIssue) -> Result<String, String>,
     issue: &RankedIssue,
     (width, height): (usize, usize),
-    stdin: &mut impl Read,
-    stdout: &mut impl Write,
-    input_state: &mut InputState,
+    mut show: impl FnMut(&Dialog) -> Result<DialogResult, String>,
 ) -> Result<DialogResult, String> {
     let title = format!("#{} {}", issue.issue.number, issue.issue.title);
     let body = format!("{}\n\nBranch: {}", issue.issue.body, branch_name(issue));
     let dialog = Dialog::new(width, height, &title, &body, &[CLOSE_BUTTON, CREATE_BUTTON])
         .map_err(|error| error.to_string())?;
-    let action = show_dialog(&dialog, stdin, stdout, input_state)?;
+    let action = show(&dialog)?;
     if action != DialogResult::Primary {
         return Ok(action);
     }
@@ -763,7 +744,7 @@ fn show_issue(
     );
     let dialog = Dialog::new(width, height, "Branch creation", &message, &[CLOSE_BUTTON])
         .map_err(|error| error.to_string())?;
-    if show_dialog(&dialog, stdin, stdout, input_state)? == DialogResult::Quit {
+    if show(&dialog)? == DialogResult::Quit {
         Ok(DialogResult::Quit)
     } else if succeeded {
         Ok(DialogResult::Primary)
@@ -775,63 +756,100 @@ fn show_issue(
 fn run_branch_actions(
     repository: &RepositoryRef,
     issues: &[RankedIssue],
-    mut table: RenderedTable,
-    mut branches: Result<BTreeSet<u64>, String>,
+    table: RenderedTable,
+    branches: Result<BTreeSet<u64>, String>,
     width: usize,
 ) -> Result<(), String> {
     let height = terminal_height().map_err(|error| error.to_string())?;
     let mut terminal = TerminalMode::enter()?;
-    let mut stdout = io::stdout();
-    let mut stdin = io::stdin();
-    write!(stdout, "{TERMINAL_ENTER}").map_err(|error| error.to_string())?;
+    browse_issues(repository, issues, table, branches, (width, height))?;
+    terminal.restore()
+}
+
+struct TerminalSession {
+    stdin: io::Stdin,
+    stdout: io::Stdout,
+    input: InputState,
+}
+
+impl TerminalSession {
+    fn start() -> Result<Self, String> {
+        let mut session = Self {
+            stdin: io::stdin(),
+            stdout: io::stdout(),
+            input: InputState::default(),
+        };
+        write!(session.stdout, "{TERMINAL_ENTER}").map_err(|error| error.to_string())?;
+        Ok(session)
+    }
+
+    fn read_input(&mut self) -> Result<ActionInput, String> {
+        self.input
+            .read_input(&mut self.stdin)
+            .map_err(|error| error.to_string())
+    }
+
+    fn show_dialog(&mut self, dialog: &Dialog) -> Result<DialogResult, String> {
+        show_dialog(dialog, &mut self.stdin, &mut self.stdout, &mut self.input)
+    }
+
+    fn show_search(
+        &mut self,
+        search: &mut SearchState,
+        dimensions: (usize, usize),
+    ) -> Result<DialogResult, String> {
+        show_search(
+            search,
+            dimensions,
+            &mut self.stdin,
+            &mut self.stdout,
+            &mut self.input,
+        )
+    }
+}
+
+fn browse_issues(
+    repository: &RepositoryRef,
+    issues: &[RankedIssue],
+    mut table: RenderedTable,
+    mut branches: Result<BTreeSet<u64>, String>,
+    (width, height): (usize, usize),
+) -> Result<(), String> {
+    let mut session = TerminalSession::start()?;
     let mut list = ListState::default();
     let mut search = SearchState::default();
-    let mut input_state = InputState::default();
     let mut visible = issues.to_vec();
     let mut drawn_rows = None;
     loop {
         let viewport_rows = if let Some(rows) = drawn_rows {
             rows
         } else {
-            let rows = draw_list_view(&mut stdout, &table, &mut list, height, false)?;
+            let rows = draw_list_view(&mut session.stdout, &table, &mut list, height, false)?;
             drawn_rows = Some(rows);
             rows
         };
-        let input = input_state
-            .read_input(&mut stdin)
-            .map_err(|error| error.to_string())?;
+        let input = session.read_input()?;
         match list_action(input, height) {
             Some(b'q') => break,
-            Some(b'h') => {
-                let dialog = Dialog::help(width, height).map_err(|error| error.to_string())?;
-                draw_list_view(&mut stdout, &table, &mut list, height, true)?;
-                if show_dialog(&dialog, &mut stdin, &mut stdout, &mut input_state)?
-                    == DialogResult::Quit
-                {
-                    break;
-                }
-                drawn_rows = None;
-                continue;
-            }
-            Some(b's') => {
-                draw_list_view(&mut stdout, &table, &mut list, height, true)?;
-                match show_search(
-                    &mut search,
-                    (width, height),
-                    &mut stdin,
-                    &mut stdout,
-                    &mut input_state,
-                )? {
+            Some(key @ (b'h' | b's')) => {
+                let help = (key == b'h')
+                    .then(|| Dialog::help(width, height))
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
+                draw_list_view(&mut session.stdout, &table, &mut list, height, true)?;
+                let action = if let Some(dialog) = help {
+                    session.show_dialog(&dialog)?
+                } else {
+                    session.show_search(&mut search, (width, height))?
+                };
+                match action {
                     DialogResult::Quit => break,
-                    DialogResult::Primary => {
-                        visible = search_issues(issues, &search.query);
-                        list.sort.apply(&mut visible);
+                    DialogResult::Primary if key == b's' => {
+                        visible = list.filter_issues(issues, &search.query);
                         table = render_search_results(&visible, width, &branches, list.sort)
                             .map_err(|error| error.to_string())?;
-                        list.selected = None;
-                        list.scroll = 0;
                     }
-                    DialogResult::Closed => {}
+                    _ => {}
                 }
                 drawn_rows = None;
                 continue;
@@ -847,19 +865,18 @@ fn run_branch_actions(
         }
         match input {
             ActionInput::Mouse { x, y } => {
-                let Some(issue) = hovered_issue(&table, x, y, list.scroll, viewport_rows, width)
+                let Some(issue) = list
+                    .issue_at(&table, (x, y), viewport_rows, width)
                     .and_then(|index| visible.get(index))
                 else {
                     continue;
                 };
-                draw_list_view(&mut stdout, &table, &mut list, height, true)?;
+                draw_list_view(&mut session.stdout, &table, &mut list, height, true)?;
                 match show_issue(
                     |issue| branch::create_branch(repository, issue),
                     issue,
                     (width, height),
-                    &mut stdin,
-                    &mut stdout,
-                    &mut input_state,
+                    |dialog| session.show_dialog(dialog),
                 )? {
                     DialogResult::Quit => break,
                     DialogResult::Closed => {}
@@ -875,7 +892,6 @@ fn run_branch_actions(
             _ => {}
         }
     }
-    terminal.restore()?;
     Ok(())
 }
 
@@ -958,13 +974,15 @@ mod auth_tests {
                     events.borrow_mut().push(format!("fetch:{token}"));
                     fetches.next().unwrap_or(Err(GithubError::InvalidResponse))
                 },
-                |token| {
-                    events.borrow_mut().push(format!("refresh:{token}"));
-                    self.refresh
-                },
-                |_| {
-                    events.borrow_mut().push("authorize".into());
-                    self.authorize
+                CredentialRenewal {
+                    refresh: |token: &str| {
+                        events.borrow_mut().push(format!("refresh:{token}"));
+                        self.refresh
+                    },
+                    authorize: |_: &mut dyn Write| {
+                        events.borrow_mut().push("authorize".into());
+                        self.authorize
+                    },
                 },
                 |credentials| {
                     events.borrow_mut().push(format!(
@@ -1191,14 +1209,16 @@ mod auth_tests {
             Scenario::default().stored.as_ref(),
             &mut io::Cursor::new([]),
             |_| Err(GithubError::HttpStatus { status: 401 }),
-            |_| {
-                Err(AuthError::Failure(
-                    auth::AuthFailure::IncorrectClientCredentials,
-                ))
-            },
-            |_| {
-                authorized.set(true);
-                Err(AppError::DeviceFlow(AuthError::Expired))
+            CredentialRenewal {
+                refresh: |_: &str| {
+                    Err(AuthError::Failure(
+                        auth::AuthFailure::IncorrectClientCredentials,
+                    ))
+                },
+                authorize: |_: &mut dyn Write| {
+                    authorized.set(true);
+                    Err(AppError::DeviceFlow(AuthError::Expired))
+                },
             },
             |_| Ok(()),
         );
@@ -1264,28 +1284,27 @@ mod interaction_tests {
             100,
             &Err("missing branch information".into()),
             IssueSort::default(),
-        );
-        assert!(table.is_ok());
-        let Ok(table) = table else { return };
+        )
+        .expect("the issue table fits the terminal");
         let mut list = ListState {
             selected: Some(0),
             ..ListState::default()
         };
         let mut output = Vec::new();
         assert!(draw_list_view(&mut output, &table, &mut list, 24, true).is_ok());
-        let dialog = Dialog::search(100, 24);
-        assert!(dialog.is_ok());
-        let Ok(dialog) = dialog else { return };
+        let dialog = Dialog::search(100, 24).expect("the search dialog fits the terminal");
         assert!(draw_dialog(&mut output, &dialog, 0).is_ok());
         assert!(draw_list_view(&mut output, &table, &mut list, 24, false).is_ok());
 
         let output = String::from_utf8_lossy(&output);
-        let frames = output.split("\x1b[2J\x1b[H").collect::<Vec<_>>();
-        assert_eq!(frames.len(), 3);
-        let [_, dimmed, restored] = frames.as_slice() else {
-            return;
-        };
-        let (background, overlay) = dimmed.split_once("\x1b[22m").unwrap_or_default();
+        let [_, dimmed, restored]: [&str; 3] = output
+            .split("\x1b[2J\x1b[H")
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("the output contains two list frames");
+        let (background, overlay) = dimmed
+            .split_once("\x1b[22m")
+            .expect("dimming ends before the dialog is drawn");
         assert!(background.starts_with("\x1b[2m"));
         assert!(background.contains("issue 42"));
         assert!(background.contains("missing branch information"));
@@ -1413,6 +1432,11 @@ mod interaction_tests {
         assert_eq!(search.draft, "日本語 hq q h");
         assert!(search.submit().is_ok());
         assert_eq!(search.query, search.draft);
+    }
+
+    #[test]
+    fn search_rejects_incomplete_utf8_invalid_utf8_and_control_bytes() {
+        let mut search = SearchState::default();
         assert!(search.push_byte(0xe6).is_ok());
         assert!(search.submit().is_err());
         search.pending_utf8.clear();
@@ -1548,6 +1572,7 @@ mod interaction_tests {
             let mut target = None;
             let mut output = Vec::new();
             let mut input = Cursor::new(format!("{create}{close}"));
+            let mut input_state = InputState::default();
             let result = show_issue(
                 |displayed| {
                     target = Some(displayed.issue.number);
@@ -1559,9 +1584,7 @@ mod interaction_tests {
                 },
                 &issue,
                 (100, 24),
-                &mut input,
-                &mut output,
-                &mut InputState::default(),
+                |dialog| show_dialog(dialog, &mut input, &mut output, &mut input_state),
             );
             assert_eq!(target, Some(issue.issue.number));
             assert_eq!(
@@ -1582,6 +1605,8 @@ mod interaction_tests {
             }));
         }
         let mut invoked = false;
+        let mut input = Cursor::new(close);
+        let mut input_state = InputState::default();
         let result = show_issue(
             |_| {
                 invoked = true;
@@ -1589,30 +1614,22 @@ mod interaction_tests {
             },
             &issue,
             (100, 24),
-            &mut Cursor::new(close),
-            &mut Vec::new(),
-            &mut InputState::default(),
+            |dialog| show_dialog(dialog, &mut input, &mut io::sink(), &mut input_state),
         );
         assert_eq!(result.ok(), Some(DialogResult::Closed));
         assert!(!invoked);
     }
 
     #[test]
-    fn dialog_wheel_is_local_and_clamped_and_paste_survives_timeouts() {
-        let dialog = Dialog::new(100, 24, "Help", "first\nsecond\nthird", &[CLOSE_BUTTON]);
-        assert!(dialog.is_ok());
-        let Ok(dialog) = dialog else {
-            return;
-        };
+    fn dialog_wheel_is_local_and_clamped() {
+        let dialog = Dialog::new(100, 24, "Help", "first\nsecond\nthird", &[CLOSE_BUTTON])
+            .expect("the short dialog fits the terminal");
         let text = (0..30)
             .map(|i| format!("row {i:02}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let long = Dialog::new(100, 24, "Help", &text, &[CLOSE_BUTTON]);
-        assert!(long.is_ok());
-        let Ok(long) = long else {
-            return;
-        };
+        let long = Dialog::new(100, 24, "Help", &text, &[CLOSE_BUTTON])
+            .expect("the scrollable dialog fits the terminal");
         let mut events = format!("\x1b[<65;1;1M\x1b[<0;{};{}M", long.left + 2, long.button_y);
         let mut output = Vec::new();
         let mut state = InputState::default();
@@ -1638,6 +1655,11 @@ mod interaction_tests {
         assert!(output.contains("row 29"));
         assert!(output.rfind("row 00") > output.rfind("row 29"));
         assert_eq!(dialog.max_scroll(), 0);
+    }
+
+    #[test]
+    fn bracketed_paste_survives_timeouts_and_ignores_mouse_events() {
+        let mut state = InputState::default();
         assert_eq!(
             state.read_input(&mut Cursor::new(b"\x1b[20")).ok(),
             Some(ActionInput::Continue)
@@ -1659,7 +1681,14 @@ mod interaction_tests {
             Some(ActionInput::Continue)
         );
         assert!(!state.pasting);
-        let raw = raw_terminal(unsafe { std::mem::zeroed() });
+    }
+
+    #[test]
+    fn terminal_settings_disable_line_buffering_echo_and_signals() {
+        let mut original = empty_terminal_settings();
+        original.c_lflag = libc::ICANON | libc::ECHO | libc::ISIG;
+        original.c_cc[libc::VMIN] = 1;
+        let raw = raw_terminal(original);
         assert_eq!(raw.c_lflag & (libc::ICANON | libc::ECHO | libc::ISIG), 0);
         assert_eq!(raw.c_cc[libc::VMIN], 0);
         assert_eq!(raw.c_cc[libc::VTIME], 1);
@@ -1667,37 +1696,36 @@ mod interaction_tests {
 
     #[test]
     fn sorted_filtered_rows_keep_hover_click_and_branch_targets_together() {
-        let mut visible = search_issues(&issues(), "本文");
         let mut list = ListState {
             selected: Some(1),
             scroll: 4,
             ..ListState::default()
         };
+        let mut visible = list.filter_issues(&issues(), "本文");
+        assert_eq!(list.selected, None);
+        assert_eq!(list.scroll, 0);
+        list.selected = Some(1);
+        list.scroll = 4;
         list.sort_by(SortColumn::Number, &mut visible);
         assert_eq!(list.selected, None);
         assert_eq!(list.scroll, 4);
         let table = render_issue_table(&visible, 110, &Ok(BTreeSet::new()), list.sort)
-            .map_err(|e| e.to_string());
-        assert!(table.is_ok());
-        let Ok(table) = table else {
-            return;
-        };
+            .expect("the sorted issue table fits the terminal");
         for (index, row) in table.issues.iter().enumerate() {
-            assert_eq!(
-                hovered_issue(&table, 10, 1, row.lines.start, 5, 110),
-                Some(index)
-            );
-            let issue = visible.get(index);
-            assert!(issue.is_some());
-            let Some(issue) = issue else {
-                return;
-            };
+            list.scroll = row.lines.start;
+            let target = list.issue_at(&table, (10, 1), 5, 110);
+            assert_eq!(target, Some(index));
+            let issue = target
+                .and_then(|index| visible.get(index))
+                .expect("the displayed row maps to a visible issue");
             assert_eq!(
                 branch_name(issue),
                 format!("feat/issue-{}", issue.issue.number)
             );
-            assert_eq!(hovered_issue(&table, 10, 1, row.lines.end, 5, 110), None);
+            list.scroll = row.lines.end;
+            assert_eq!(list.issue_at(&table, (10, 1), 5, 110), None);
         }
+        list.scroll = 4;
         for header in &table.sort_headers {
             assert_eq!(
                 sort_column_for(
@@ -1729,13 +1757,13 @@ mod interaction_tests {
             draw_list_view(&mut output, &table, &mut list, 24, false).ok(),
             Some(23)
         );
-        let output = String::from_utf8(output).map_err(|e| e.to_string());
-        assert!(output.is_ok());
-        let Ok(output) = output else {
-            return;
-        };
+        let output = String::from_utf8(output).expect("the rendered list is UTF-8");
         assert!(output.contains("\x1b[24;1H"));
         assert!(!output.contains("Keywords"));
+    }
+
+    #[test]
+    fn wheel_scroll_stops_at_both_viewport_limits() {
         assert_eq!(
             wheel_scroll(
                 ActionInput::Wheel {
