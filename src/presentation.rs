@@ -306,7 +306,8 @@ fn terminal_dimensions() -> Result<(usize, usize), DisplayError> {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let result = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+    // SAFETY: TIOCGWINSZ writes a winsize to the supplied writable pointer.
+    let result = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size) };
     if result != 0 || size.ws_col == 0 || size.ws_row == 0 {
         return Err(DisplayError::TerminalWidthUnavailable);
     }
@@ -857,11 +858,8 @@ mod tests {
                 "本文\x1b[31m",
                 &"日本語🙂\x1b[31m\n".repeat(100),
                 &[CLOSE_BUTTON, CREATE_BUTTON],
-            );
-            assert!(dialog.is_ok());
-            let Ok(dialog) = dialog else {
-                return;
-            };
+            )
+            .expect("dialog fits the supported terminal dimensions");
             assert_eq!(dialog.width, width - 4);
             assert_eq!(dialog.lines(0).len(), height - 4);
             assert_eq!((dialog.left, dialog.top), (3, 3));
@@ -877,25 +875,29 @@ mod tests {
                         .is_some_and(|line| line.contains(CREATE_BUTTON))
                 );
             }
-            let close = dialog.left + 2;
-            assert_eq!(dialog.button_at(close, dialog.button_y), Some(0));
-            assert_eq!(
-                dialog.button_at(close + CLOSE_BUTTON.len() - 1, dialog.button_y),
-                Some(0)
-            );
-            assert_eq!(
-                dialog.button_at(close + CLOSE_BUTTON.len(), dialog.button_y),
-                None
-            );
-            assert_eq!(
-                dialog.button_at(close + CLOSE_BUTTON.len() + 1, dialog.button_y),
-                Some(1)
-            );
-            assert!(dialog.content_contains(dialog.left + 2, dialog.top + 3));
-            assert!(!dialog.content_contains(dialog.left + 2, dialog.button_y));
+            assert_dialog_button_bounds(&dialog);
         }
         assert!(Dialog::new(33, 24, "", "", &[CLOSE_BUTTON]).is_err());
         assert!(Dialog::new(80, 10, "", "", &[CLOSE_BUTTON]).is_err());
+    }
+
+    fn assert_dialog_button_bounds(dialog: &Dialog) {
+        let close = dialog.left + 2;
+        assert_eq!(dialog.button_at(close, dialog.button_y), Some(0));
+        assert_eq!(
+            dialog.button_at(close + CLOSE_BUTTON.len() - 1, dialog.button_y),
+            Some(0)
+        );
+        assert_eq!(
+            dialog.button_at(close + CLOSE_BUTTON.len(), dialog.button_y),
+            None
+        );
+        assert_eq!(
+            dialog.button_at(close + CLOSE_BUTTON.len() + 1, dialog.button_y),
+            Some(1)
+        );
+        assert!(dialog.content_contains(close, dialog.top + 3));
+        assert!(!dialog.content_contains(close, dialog.button_y));
     }
 
     #[test]
@@ -1166,9 +1168,8 @@ mod tests {
             80,
             &Ok(BTreeSet::new()),
             IssueSort::default(),
-        );
-        assert!(table.is_ok());
-        let Ok(table) = table else { return };
+        )
+        .expect("the issue table fits the terminal");
         let plain = table.text.lines().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(table.lines(None), plain);
         for (selected, region) in table.issues.iter().enumerate() {
@@ -1189,9 +1190,12 @@ mod tests {
             }
         }
         assert!(plain.iter().any(|line| line.contains("│🙂")));
-        let empty = render_issue_table(&[], 100, &Ok(BTreeSet::new()), IssueSort::default());
-        assert!(empty.is_ok());
-        let Ok(empty) = empty else { return };
+    }
+
+    #[test]
+    fn empty_table_renders_without_highlighting() {
+        let empty = render_issue_table(&[], 100, &Ok(BTreeSet::new()), IssueSort::default())
+            .expect("the empty table fits the terminal");
         assert!(empty.issues.is_empty());
         assert_eq!(empty.lines(None).join("\n"), empty.text);
     }

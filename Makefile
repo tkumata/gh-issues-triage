@@ -11,3 +11,6 @@ check: fmt-check lint test
 
 build:
 	cargo build --all-features
+
+install:
+	cargo install --locked --path .
