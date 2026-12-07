@@ -2,14 +2,18 @@
 
 ![重要度順に並んだ Issue 一覧](docs/images/gh-issues-triage-screenshot.png)
 
-GitHub リポジトリの Issues を見比べ、次に開発すべき候補を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
+GitHub リポジトリの Issues を見比べ、重要度の高い課題を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
 
 TypeSafe AI Jev に Issue の番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
 
 | やりたいこと | コマンド |
 | --- | --- |
-| Issue 一覧表示 | `gh-issues-triage owner/repo` |
-| 候補を1件取得する | `gh-issues-triage next owner/repo --format json` |
+| Open Issue 一覧表示 | `gh-issues-triage owner/repo` |
+| 重要度の高い課題を1件取得する | `gh-issues-triage next owner/repo --format json` |
+| Todo の課題を一覧表示する | `gh-issues-triage owner/repo --status todo` |
+| Backlog で重要度の高い課題を1件取得する | `gh-issues-triage next owner/repo --format json --status backlog` |
+
+`--status` には `backlog`、`todo`、`in-progress`、`in-review` を指定できます。指定すると、その GitHub ステータスの Open Issue を最大 100 件取得して判定します。
 
 ## 構成
 
@@ -24,7 +28,6 @@ Apple Silicon Mac 用（`macos-aarch64`）、ARM64 Linux 用（`linux-aarch64`�
 macOS では `brew install pandoc groff`、Debian や Ubuntu では `apt install pandoc groff` で用意できます。配布済みバイナリは両ツールなしで動作します。このリポジトリのディレクトリで次を実行します。
 
 ```sh
-cargo install cargo-deny --locked
 make install
 ```
 
@@ -43,9 +46,9 @@ make install
 
 GitHub のトークンは macOS のキーチェーンまたは Linux の Secret Service に保存されます。アクセストークンの失効時は、保存済みのリフレッシュトークンで更新します。再認証を求められたら、表示された URL とコードを使います。
 
-## 一覧で候補を探す
+## 一覧から重要度の高い課題を探す
 
-一覧は重要度の高い順に表示されます。仕様整理を始められる候補を探すときは、`Ready` 列を確認します。
+一覧は重要度の高い順に表示されます。探すときは、`Ready` 列を確認します。
 
 | Ready | 判定の意味 |
 | --- | --- |
@@ -53,7 +56,7 @@ GitHub のトークンは macOS のキーチェーンまたは Linux の Secret 
 | `Needs information` | 要望の中心となる動作や条件が不明で、追加説明が必要 |
 | `Needs investigation` | 仕様を整理する前に事実を調べる必要がある |
 
-候補を探すには、以下の操作で絞り込みが可能です。
+課題を探すには、以下の操作で絞り込みが可能です。
 
 | 操作 | 動作 |
 | --- | --- |
@@ -76,7 +79,7 @@ gh-issues-triage config set-root /path/to/dev_dir
 
 一覧で Issue を開き、`Create branch` をクリックします。ローカルの `main` から `fix/issue-42` のようなブランチを作って切り替えます。同名ブランチがある場合はエラーを表示します。
 
-## 候補を JSON で1件取得する
+## 重要度の高い課題を JSON で1件取得する
 
 ```sh
 gh-issues-triage next owner/repo --format json
@@ -88,7 +91,7 @@ gh-issues-triage next owner/repo --format json
 {"repository":"owner/repo","number":42,"title":"保存処理の修正","body":"保存ボタンを押すとエラーが出る。","score":3.6,"readiness":"Yes","branch_name":"fix/issue-42"}
 ```
 
-標準出力は1行の JSON です。候補がなければ `null` を出力して正常終了します。認証案内とエラーは標準エラー出力に表示し、終了コードは引数の誤りで `2`、処理の失敗で `1` です。`branch_name` は名前の候補です。このコマンドはプロジェクトルートの設定を使わずに実行できます。
+標準出力は1行の JSON です。条件に合う課題がなければ `null` を出力して正常終了します。認証案内とエラーは標準エラー出力に表示し、終了コードは引数の誤りで `2`、処理の失敗で `1` です。`branch_name` は名前の候補です。このコマンドはプロジェクトルートの設定を使わずに実行できます。
 
 ## 関連資料
 

@@ -77,6 +77,25 @@ pub(crate) struct RepositoryRef {
     pub(crate) repo: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IssueStatus {
+    Backlog,
+    Todo,
+    InProgress,
+    InReview,
+}
+
+impl IssueStatus {
+    pub(crate) fn github_name(self) -> &'static str {
+        match self {
+            Self::Backlog => "Backlog",
+            Self::Todo => "Todo",
+            Self::InProgress => "In progress",
+            Self::InReview => "In review",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) number: u64,
