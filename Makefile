@@ -1,3 +1,6 @@
+dep-check:
+	cargo deny check
+
 fmt-check:
 	cargo fmt --check
 
@@ -7,10 +10,7 @@ lint:
 test:
 	cargo test --locked --all-features
 
-deny:
-	cargo deny check
-
-check: fmt-check lint test deny
+check: dep-check fmt-check lint test
 
 build:
 	cargo build --locked --all-features
