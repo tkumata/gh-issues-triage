@@ -24,7 +24,8 @@ use credentials::CredentialError;
 use github::{GithubError, fetch_issues};
 use jev::{JevError, triage_issues, typesafe_api_key};
 use model::{
-    IssueSort, RankedIssue, RepositoryRef, SortColumn, branch_name, next_ready_issue, search_issues,
+    IssueSort, IssueStatus, RankedIssue, RepositoryRef, SortColumn, branch_name, next_ready_issue,
+    search_issues,
 };
 use presentation::{
     CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable,
@@ -179,6 +180,7 @@ fn load_ranked_issues(
     repository: &RepositoryRef,
     notice: &mut impl Write,
     include_details: bool,
+    status: Option<IssueStatus>,
 ) -> Result<Vec<RankedIssue>, AppError> {
     let client = http_client()?;
     let stored = match credentials::load_credentials() {
@@ -189,7 +191,7 @@ fn load_ranked_issues(
     let issues = fetch_authenticated_issues(
         stored.as_ref(),
         notice,
-        |token| fetch_issues(&client, token, repository, include_details),
+        |token| fetch_issues(&client, token, repository, include_details, status),
         CredentialRenewal {
             refresh: |refresh_token: &str| {
                 let client_id = auth::client_id()?;
@@ -206,8 +208,8 @@ fn load_ranked_issues(
     }
 }
 
-fn run_repository(repository: &RepositoryRef) -> Result<(), AppError> {
-    let ranked = load_ranked_issues(repository, &mut io::stdout(), true)?;
+fn run_repository(repository: &RepositoryRef, status: Option<IssueStatus>) -> Result<(), AppError> {
+    let ranked = load_ranked_issues(repository, &mut io::stdout(), true, status)?;
     let width = terminal_width()?;
     let branches = if ranked.is_empty() {
         Ok(BTreeSet::new())
@@ -238,8 +240,8 @@ fn write_line(output: &mut impl Write, text: &str) -> Result<(), AppError> {
     output.flush().map_err(AppError::Output)
 }
 
-fn run_next(repository: &RepositoryRef) -> Result<(), AppError> {
-    let ranked = load_ranked_issues(repository, &mut io::stderr(), false)?;
+fn run_next(repository: &RepositoryRef, status: Option<IssueStatus>) -> Result<(), AppError> {
+    let ranked = load_ranked_issues(repository, &mut io::stderr(), false, status)?;
     write_next_json(repository, &ranked, &mut io::stdout().lock())
 }
 
@@ -912,8 +914,8 @@ fn main() {
     };
     let result = match command {
         Command::Help => write_line(&mut io::stdout().lock(), USAGE),
-        Command::Repository(repository) => run_repository(&repository),
-        Command::Next(repository) => run_next(&repository),
+        Command::Repository(repository, status) => run_repository(&repository, status),
+        Command::Next(repository, status) => run_next(&repository, status),
         Command::SetRoot(root) => branch::set_root(&root).map_err(AppError::Interaction),
     };
     if let Err(reason) = result {

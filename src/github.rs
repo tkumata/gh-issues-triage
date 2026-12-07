@@ -2,7 +2,7 @@ use reqwest::{blocking::Client, header::ACCEPT};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::model::{Issue, IssueDate, IssueDetails, RepositoryRef};
+use crate::model::{Issue, IssueDate, IssueDetails, IssueStatus, RepositoryRef};
 
 const GITHUB_ISSUES_URL: &str = "https://api.github.com/repos";
 const MAX_ISSUES: usize = 100;
@@ -123,6 +123,7 @@ fn append_github_issues(
     issues: &mut Vec<Issue>,
     page_items: Vec<GithubIssueResponse>,
     include_details: bool,
+    status: Option<IssueStatus>,
 ) -> Result<(), GithubError> {
     for item in page_items {
         if issues.len() == MAX_ISSUES {
@@ -130,6 +131,19 @@ fn append_github_issues(
         }
         if item.pull_request.is_some() {
             continue;
+        }
+        if let Some(status) = status {
+            let name = match item.details.get("status") {
+                None | Some(Value::Null) => continue,
+                Some(value) => value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or(GithubError::InvalidResponse)?,
+            };
+            if name != status.github_name() {
+                continue;
+            }
         }
         issues.push(Issue {
             number: item.number,
@@ -150,6 +164,7 @@ pub(crate) fn fetch_issues(
     token: &str,
     repository: &RepositoryRef,
     include_details: bool,
+    issue_status: Option<IssueStatus>,
 ) -> Result<Vec<Issue>, GithubError> {
     let mut issues = Vec::with_capacity(MAX_ISSUES);
     let mut page = 1;
@@ -171,7 +186,7 @@ pub(crate) fn fetch_issues(
         })?;
         let page_items = parse_github_issues_page(&body)?;
         let page_len = page_items.len();
-        append_github_issues(&mut issues, page_items, include_details)?;
+        append_github_issues(&mut issues, page_items, include_details, issue_status)?;
         if page_len < GITHUB_PAGE_SIZE as usize {
             break;
         }
@@ -199,7 +214,7 @@ mod tests {
             .to_string(),
         )?;
         let mut issues = Vec::new();
-        append_github_issues(&mut issues, items, include_details)?;
+        append_github_issues(&mut issues, items, include_details, None)?;
         Ok(issues)
     }
 
@@ -344,7 +359,8 @@ mod tests {
                         pull_request: None,
                     },
                 ],
-                true
+                true,
+                None,
             )
             .is_ok()
         );
@@ -358,7 +374,8 @@ mod tests {
                     body: Some("body".to_owned()),
                     pull_request: None,
                 }],
-                true
+                true,
+                None,
             )
             .is_ok()
         );
@@ -375,7 +392,7 @@ mod tests {
                 pull_request: None,
             })
             .collect::<Vec<_>>();
-        assert!(append_github_issues(&mut issues, remaining, true).is_ok());
+        assert!(append_github_issues(&mut issues, remaining, true, None).is_ok());
         assert_eq!(issues.len(), 100);
         assert_eq!(
             issues
@@ -391,8 +408,79 @@ mod tests {
         assert_eq!(issues.first().map(|issue| issue.body.as_str()), Some(""));
         assert_eq!(issues.get(1).map(|issue| issue.body.as_str()), Some("body"));
         let mut empty = Vec::new();
-        assert!(append_github_issues(&mut empty, Vec::new(), true).is_ok());
+        assert!(append_github_issues(&mut empty, Vec::new(), true, None).is_ok());
         assert_eq!(empty, [] as [Issue; 0]);
+    }
+
+    #[test]
+    fn filters_by_github_status_before_the_limit() {
+        let first_page = (1..=100)
+            .map(|number| json!({"number": number, "title": "issue", "status": {"name": "Done"}}))
+            .collect::<Vec<_>>();
+        let mut issues = Vec::new();
+        let status = Some(IssueStatus::Todo);
+        assert!(
+            parse_github_issues_page(&json!(first_page).to_string())
+                .and_then(|page| append_github_issues(&mut issues, page, false, status))
+                .is_ok()
+        );
+        assert_eq!(issues, [] as [Issue; 0]);
+
+        let second_page = r#"[
+            {"number":101,"title":"unset","status":null},
+            {"number":102,"title":"pr","pull_request":{},"status":{"name":"Todo"}},
+            {"number":103,"title":"backlog","status":{"name":"Backlog"}},
+            {"number":104,"title":"todo","status":{"name":"Todo"}},
+            {"number":105,"title":"progress","status":{"name":"In progress","category":"started"}},
+            {"number":106,"title":"review","status":{"name":"In review","category":"started"}},
+            {"number":107,"title":"missing status"}
+        ]"#;
+        for (status, expected) in [
+            (IssueStatus::Backlog, 103),
+            (IssueStatus::Todo, 104),
+            (IssueStatus::InProgress, 105),
+            (IssueStatus::InReview, 106),
+        ] {
+            issues.clear();
+            assert!(
+                parse_github_issues_page(second_page)
+                    .and_then(|page| append_github_issues(&mut issues, page, false, Some(status)))
+                    .is_ok()
+            );
+            assert_eq!(
+                issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        let matching_page = (201..=302)
+            .map(|number| json!({"number": number, "title": "issue", "status": {"name": "Todo"}}))
+            .collect::<Vec<_>>();
+        issues.clear();
+        assert!(
+            parse_github_issues_page(&json!(matching_page).to_string())
+                .and_then(|page| append_github_issues(&mut issues, page, false, status))
+                .is_ok()
+        );
+        assert_eq!(issues.len(), 100);
+        assert_eq!(issues.last().map(|issue| issue.number), Some(300));
+    }
+
+    #[test]
+    fn validates_github_status_only_when_requested() {
+        let body = r#"[{"number":1,"title":"issue","status":{"name":false}}]"#;
+        let mut issues = Vec::new();
+        assert!(matches!(
+            parse_github_issues_page(body).and_then(|page| {
+                append_github_issues(&mut issues, page, false, Some(IssueStatus::Todo))
+            }),
+            Err(GithubError::InvalidResponse)
+        ));
+        assert!(
+            parse_github_issues_page(body)
+                .and_then(|page| append_github_issues(&mut issues, page, false, None))
+                .is_ok()
+        );
+        assert_eq!(issues.len(), 1);
     }
 
     #[test]

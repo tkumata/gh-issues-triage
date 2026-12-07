@@ -7,14 +7,15 @@
 ## CLI
 
 ```text
-gh-issues-triage <owner>/<repo>
-gh-issues-triage next <owner>/<repo> --format json
+gh-issues-triage <owner>/<repo> [--status <status>]
+gh-issues-triage next <owner>/<repo> --format json [--status <status>]
 gh-issues-triage config set-root <absolute-directory>
 gh-issues-triage --help
 ```
 
 - owner と repo は空でない値とし、空白と余分なパス要素を拒否する。
 - `.` と `..` は、owner と repo に指定できない。
+- `--status` は1回だけ指定できる。値の欠落、未対応の値、重複は引数エラーとする。
 - `--help` は、バージョン、使い方、引数説明を表示する。
 - 正常終了は `0`、引数不正は `2`、処理失敗は `1` とする。
 - 引数不正では、理由と使い方を標準エラー出力へ表示する。
@@ -120,8 +121,19 @@ GET /repos/{owner}/{repo}/issues
   - `sort=created`
   - `direction=desc`
 - 応答項目が `pull_request` フィールドを持つ場合、アプリケーションは項目を除外する。
+- `--status` を指定した場合、アプリケーションは `status.name` を次の表で照合する。
+
+  | `--status` の値 | `status.name` |
+  | --- | --- |
+  | `backlog` | `Backlog` |
+  | `todo` | `Todo` |
+  | `in-progress` | `In progress` |
+  | `in-review` | `In review` |
+
+- `--status` を指定した場合、ステータスが未設定または不一致の Issue を除外する。
+- `--status` を指定した場合、設定済みの `status.name` の形式が不正なら取得エラーとする。
 - 除外後の Issue が 100 件に達するまで、アプリケーションは後続ページを読み取る。
-- open Issue が 100 件未満の場合、アプリケーションは存在する件数だけを取得する。
+- 対象の Issue が 100 件未満の場合、アプリケーションは存在する件数だけを取得する。
 - トリアージには、アプリケーションは `number`、`title`、`body` を使用する。
 - `body: null` の場合、アプリケーションは本文なしとして扱う。
 - 「最新」は、`created_at` の降順を意味する。
@@ -457,7 +469,7 @@ gh-issues-triage config set-root <directory>
 
 1. アプリケーションは、本書の認証方式で Issue を取得する。
 2. アプリケーションは、プルリクエストを除外する。
-3. アプリケーションは、最新の open 状態の Issue 最大 100 件を対象にする。
+3. アプリケーションは、指定条件に一致する最新の open Issue 最大 100 件を対象にする。
 4. アプリケーションは、本書の Jev 判定で全対象を判定する。
 5. アプリケーションは、全回答を本書の応答検証規則で検証する。
 6. アプリケーションは、重要度順の安定ソートを使用する。

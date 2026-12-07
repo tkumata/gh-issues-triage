@@ -1,6 +1,6 @@
 [package]
 name = "gh-issues-triage"
-version = "0.1.23"
+version = "0.1.24"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
