@@ -55,6 +55,7 @@ struct GithubIssueResponse {
 fn parse_issue_details(
     fields: &Map<String, Value>,
     fetched_order: usize,
+    status: Option<IssueStatus>,
 ) -> Result<IssueDetails, GithubError> {
     let login = |user: &Value| {
         user.get("login")
@@ -81,10 +82,29 @@ fn parse_issue_details(
         .and_then(IssueDate::parse)
         .ok_or(GithubError::InvalidResponse)?;
     Ok(IssueDetails {
+        status,
         author,
         assignees,
         created_at,
         fetched_order,
+    })
+}
+
+fn parse_issue_status(value: Option<&Value>) -> Result<Option<IssueStatus>, GithubError> {
+    let name = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or(GithubError::InvalidResponse)?,
+    };
+    Ok(match name {
+        "Backlog" => Some(IssueStatus::Backlog),
+        "Todo" => Some(IssueStatus::Todo),
+        "In progress" => Some(IssueStatus::InProgress),
+        "In review" => Some(IssueStatus::InReview),
+        _ => None,
     })
 }
 
@@ -132,25 +152,24 @@ fn append_github_issues(
         if item.pull_request.is_some() {
             continue;
         }
-        if let Some(status) = status {
-            let name = match item.details.get("status") {
-                None | Some(Value::Null) => continue,
-                Some(value) => value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|name| !name.trim().is_empty())
-                    .ok_or(GithubError::InvalidResponse)?,
-            };
-            if name != status.github_name() {
-                continue;
-            }
+        let item_status = if include_details || status.is_some() {
+            parse_issue_status(item.details.get("status"))?
+        } else {
+            None
+        };
+        if status.is_some() && status != item_status {
+            continue;
         }
         issues.push(Issue {
             number: item.number,
             title: item.title,
             body: item.body.unwrap_or_default(),
             details: if include_details {
-                Some(parse_issue_details(&item.details, issues.len())?)
+                Some(parse_issue_details(
+                    &item.details,
+                    issues.len(),
+                    item_status,
+                )?)
             } else {
                 None
             },
@@ -466,15 +485,55 @@ mod tests {
     }
 
     #[test]
-    fn validates_github_status_only_when_requested() {
-        let body = r#"[{"number":1,"title":"issue","status":{"name":false}}]"#;
+    fn reads_status_for_issue_details_without_a_filter() {
+        let statuses = [
+            (json!({"name": "Backlog"}), Some(IssueStatus::Backlog)),
+            (json!({"name": "Todo"}), Some(IssueStatus::Todo)),
+            (
+                json!({"name": "In progress"}),
+                Some(IssueStatus::InProgress),
+            ),
+            (json!({"name": "In review"}), Some(IssueStatus::InReview)),
+            (json!({"name": "Done"}), None),
+            (Value::Null, None),
+        ];
+        for (status, expected) in statuses {
+            let body = json!([{
+                "number": 1,
+                "title": "issue",
+                "status": status,
+                "user": null,
+                "assignees": [],
+                "created_at": "2026-12-08T00:00:00Z",
+            }]);
+            let mut issues = Vec::new();
+            assert!(
+                parse_github_issues_page(&body.to_string())
+                    .and_then(|page| append_github_issues(&mut issues, page, true, None))
+                    .is_ok()
+            );
+            assert_eq!(
+                issues
+                    .first()
+                    .and_then(|issue| issue.details.as_ref())
+                    .map(|details| details.status),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn validates_github_status_for_lists_and_filters() {
+        let body = r#"[{"number":1,"title":"issue","status":{"name":false},"user":null,"assignees":[],"created_at":"2026-12-08T00:00:00Z"}]"#;
         let mut issues = Vec::new();
-        assert!(matches!(
-            parse_github_issues_page(body).and_then(|page| {
-                append_github_issues(&mut issues, page, false, Some(IssueStatus::Todo))
-            }),
-            Err(GithubError::InvalidResponse)
-        ));
+        for (include_details, filter) in [(true, None), (false, Some(IssueStatus::Todo))] {
+            assert!(matches!(
+                parse_github_issues_page(body).and_then(|page| {
+                    append_github_issues(&mut issues, page, include_details, filter)
+                }),
+                Err(GithubError::InvalidResponse)
+            ));
+        }
         assert!(
             parse_github_issues_page(body)
                 .and_then(|page| append_github_issues(&mut issues, page, false, None))

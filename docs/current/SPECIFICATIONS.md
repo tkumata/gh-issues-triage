@@ -472,7 +472,7 @@ gh-issues-triage --help
 
 #### 一覧
 
-- 列順は、重要度、Ready、番号、Author、Assignees、日付、Issues とする。
+- 列順は、重要度、Ready、番号、Status、Author、Assignees、日付、Issues とする。
 - Issues 列にはタイトルだけを表示する。
 - 本文、ブランチ候補名、作成ボタンは一覧に表示しない。
 - 各セルは上寄せ、左寄せとする。
@@ -509,6 +509,17 @@ Ctrl+C は、ダイアログ中も端末状態を復元して終了する。
 
 #### 列の値とソート
 
+- Status は GitHub の `status.name` を次の表に従って表示する。
+
+  | GitHub の `status.name` | Status |
+  | --- | --- |
+  | `Backlog` | `Backlog` |
+  | `Todo` | `Todo` |
+  | `In progress` | `In-progress` |
+  | `In review` | `In-Review` |
+
+- ステータスが未設定または表にない名前の場合、Status に `-` を表示する。
+- 設定済みの `status.name` の形式が不正な場合、一覧は取得エラーを返す。
 - Author は GitHub の login とする。欠損値は `-` とする。
 - Assignees は、全員の login を昇順に並べて `,` で連結する。
 - Assignees が空の場合、`-` を表示する。
@@ -659,7 +670,7 @@ null
 ### 外部境界のエラー
 
 - GitHub と Jev の応答は、利用前に型と必須項目を検証する。
-- 一覧は、Author、Assignees、作成日時の型と日時を検証する。
+- 一覧は、Status、Author、Assignees、作成日時の型と日時を検証する。
 - `next` は、一覧用の属性を新しい必須条件にしない。
 - API、保存、端末、出力の失敗を、成功や推測値へ置き換えない。
 - 表示内容の制御文字は、幅計算と描画の前に無害化する。
