@@ -10,7 +10,14 @@ lint:
 test:
 	cargo test --locked --all-features
 
-check: dep-check fmt-check lint test
+.PHONY: architecture-check
+# shortcut: checks module and crate dependencies, add static analysis if direct std I/O needs enforcement
+architecture-check:
+	@audit_dir=$$(mktemp -d) && trap 'rm -r -- "$$audit_dir"' EXIT && \
+	cd src && printf 'mod model;\n' | rustc --edition=2024 --crate-type=lib \
+		--emit=metadata -A dead_code --out-dir "$$audit_dir" -
+
+check: architecture-check dep-check fmt-check lint test
 
 build:
 	cargo build --locked --all-features
