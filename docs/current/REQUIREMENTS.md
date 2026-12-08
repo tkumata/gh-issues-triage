@@ -122,7 +122,7 @@ Ready は、実装への着手可否と重要度から独立させる。
 
 ##### 一覧と検索の処理
 
-- 一覧には、重要度、Ready、番号、Author、Assignees、日付、Issues を表示する。
+- 一覧には、重要度、Ready、番号、Status、Author、Assignees、日付、Issues を表示する。
 - Issues 列には、Issue タイトルだけを表示する。
 - 日付列を表示し、重要度、番号、Author、日付でソートする。
 - ホバー (マウスオーバー) による仮選択と、見出しクリックのソートを維持する。

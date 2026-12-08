@@ -85,17 +85,6 @@ pub(crate) enum IssueStatus {
     InReview,
 }
 
-impl IssueStatus {
-    pub(crate) fn github_name(self) -> &'static str {
-        match self {
-            Self::Backlog => "Backlog",
-            Self::Todo => "Todo",
-            Self::InProgress => "In progress",
-            Self::InReview => "In review",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) number: u64,
@@ -106,6 +95,7 @@ pub(crate) struct Issue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssueDetails {
+    pub(crate) status: Option<IssueStatus>,
     pub(crate) author: Option<String>,
     pub(crate) assignees: Vec<String>,
     pub(crate) created_at: IssueDate,
@@ -244,6 +234,7 @@ impl IssueSort {
 #[cfg(test)]
 pub(crate) fn test_issue_details() -> IssueDetails {
     IssueDetails {
+        status: None,
         author: Some("octocat".into()),
         assignees: vec![],
         created_at: IssueDate {
@@ -367,6 +358,7 @@ mod tests {
                     title: "title".into(),
                     body: String::new(),
                     details: Some(IssueDetails {
+                        status: None,
                         author: author.map(str::to_owned),
                         assignees: vec![],
                         created_at: IssueDate::parse(date).ok_or("invalid fixture date")?,

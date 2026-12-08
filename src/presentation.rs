@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::model::{IssueSort, RankedIssue, RepositoryRef, SortColumn, branch_name};
+use crate::model::{IssueSort, IssueStatus, RankedIssue, RepositoryRef, SortColumn, branch_name};
+
+const TABLE_COLUMNS: usize = 8;
 
 pub(crate) fn render_next_json(
     repository: &RepositoryRef,
@@ -450,12 +452,21 @@ fn pad_cell(value: &str, width: usize) -> String {
     format!("{value}{}", " ".repeat(width.saturating_sub(value.width())))
 }
 
-fn horizontal_rule(left: char, junction: char, right: char, widths: [usize; 7]) -> String {
+fn horizontal_rule(
+    left: char,
+    junction: char,
+    right: char,
+    widths: [usize; TABLE_COLUMNS],
+) -> String {
     let cells = widths.map(|width| "─".repeat(width + 2));
     format!("{left}{}{right}", cells.join(&junction.to_string()))
 }
 
-fn table_row(cells: [&str; 7], widths: [usize; 7], highlighted: bool) -> String {
+fn table_row(
+    cells: [&str; TABLE_COLUMNS],
+    widths: [usize; TABLE_COLUMNS],
+    highlighted: bool,
+) -> String {
     let cells = cells.into_iter().zip(widths).map(|(cell, width)| {
         let padded = format!(" {} ", pad_cell(cell, width));
         if highlighted {
@@ -486,7 +497,20 @@ fn render_table(issues: &[RankedIssue], width: usize) -> Result<String, DisplayE
         .map(|table| table.text)
 }
 
-fn table_widths(issues: &[RankedIssue], width: usize) -> Result<[usize; 7], DisplayError> {
+fn status_label(status: Option<IssueStatus>) -> &'static str {
+    match status {
+        Some(IssueStatus::Backlog) => "Backlog",
+        Some(IssueStatus::Todo) => "Todo",
+        Some(IssueStatus::InProgress) => "In-progress",
+        Some(IssueStatus::InReview) => "In-Review",
+        None => "-",
+    }
+}
+
+fn table_widths(
+    issues: &[RankedIssue],
+    width: usize,
+) -> Result<[usize; TABLE_COLUMNS], DisplayError> {
     let importance_width = issues
         .iter()
         .map(|issue| issue.score.to_string().width())
@@ -510,8 +534,21 @@ fn table_widths(issues: &[RankedIssue], width: usize) -> Result<[usize; 7], Disp
         number_width += 1 + "🌿".width();
     }
     number_width = number_width.max("番号↓".width());
+    let status_width = issues
+        .iter()
+        .filter_map(|issue| issue.issue.details.as_ref())
+        .map(|details| status_label(details.status).width())
+        .max()
+        .unwrap_or(0)
+        .max("Status".width());
     let date_width = "YYYY-MM-DD".width();
-    let fixed_width = importance_width + ready_width + number_width + date_width + 22;
+    let borders_and_padding = TABLE_COLUMNS * 3 + 1;
+    let fixed_width = importance_width
+        + ready_width
+        + number_width
+        + status_width
+        + date_width
+        + borders_and_padding;
     let minimum_variable = "Author↓".width() + "Assignees".width() + "Issues".width();
     if width < fixed_width + minimum_variable {
         return Err(DisplayError::TerminalWidthTooSmall { width });
@@ -536,6 +573,7 @@ fn table_widths(issues: &[RankedIssue], width: usize) -> Result<[usize; 7], Disp
         importance_width,
         ready_width,
         number_width,
+        status_width,
         author_width,
         assignees_width,
         date_width,
@@ -543,11 +581,16 @@ fn table_widths(issues: &[RankedIssue], width: usize) -> Result<[usize; 7], Disp
     ])
 }
 
-fn table_header(widths: [usize; 7], sort: IssueSort, line: usize) -> (String, Vec<SortRegion>) {
+fn table_header(
+    widths: [usize; TABLE_COLUMNS],
+    sort: IssueSort,
+    line: usize,
+) -> (String, Vec<SortRegion>) {
     let headers = [
         ("重要度", Some(SortColumn::Importance)),
         ("Ready", None),
         ("番号", Some(SortColumn::Number)),
+        ("Status", None),
         ("Author", Some(SortColumn::Author)),
         ("Assignees", None),
         ("日付", Some(SortColumn::CreatedAt)),
@@ -582,7 +625,7 @@ fn table_header(widths: [usize; 7], sort: IssueSort, line: usize) -> (String, Ve
 fn render_issue(
     ranked: &RankedIssue,
     details: &crate::model::IssueDetails,
-    widths: [usize; 7],
+    widths: [usize; TABLE_COLUMNS],
     branches: &Result<BTreeSet<u64>, String>,
     first_line: usize,
 ) -> (Vec<String>, IssueRegion) {
@@ -599,14 +642,15 @@ fn render_issue(
             widths[2] - 1 - "🌿".width(),
             branches,
         )],
-        wrap_line(details.author.as_deref().unwrap_or("-"), widths[3]),
-        wrap_line(&assignees, widths[4]),
+        vec![status_label(details.status).to_owned()],
+        wrap_line(details.author.as_deref().unwrap_or("-"), widths[4]),
+        wrap_line(&assignees, widths[5]),
         vec![details.created_at.jst_date.clone()],
         ranked
             .issue
             .title
             .lines()
-            .flat_map(|line| wrap_line(line, widths[6]))
+            .flat_map(|line| wrap_line(line, widths[7]))
             .collect(),
     ];
     let height = cells.iter().map(Vec::len).max().unwrap_or(0);
@@ -696,6 +740,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn renders_status_between_number_and_author_without_a_sort_region() {
+        let statuses = [
+            (Some(IssueStatus::Backlog), "Backlog"),
+            (Some(IssueStatus::Todo), "Todo"),
+            (Some(IssueStatus::InProgress), "In-progress"),
+            (Some(IssueStatus::InReview), "In-Review"),
+            (None, "-"),
+        ];
+        let issues = statuses.map(|(status, _)| {
+            let mut ranked = issue(42, "issue title", "");
+            ranked.issue.details = Some(crate::model::IssueDetails {
+                status,
+                ..crate::model::test_issue_details()
+            });
+            ranked
+        });
+        let sort = IssueSort {
+            column: SortColumn::Author,
+            descending: false,
+        };
+        let table = render_issue_table(&issues, 90, &Ok(BTreeSet::new()), sort)
+            .expect("the status column fits the terminal");
+        assert!(table.text.lines().all(|line| line.width() == 90));
+        let header = table.text.lines().nth(2).expect("the table has a header");
+        assert!(
+            header
+                .split('│')
+                .map(str::trim)
+                .skip(3)
+                .take(3)
+                .eq(["番号", "Status", "Author↑"])
+        );
+        let status_start = header
+            .split_inclusive('│')
+            .take(4)
+            .map(UnicodeWidthStr::width)
+            .sum::<usize>();
+        let status_end = status_start + header.split('│').nth(4).unwrap_or("").width();
+        assert_eq!(table.sort_headers.len(), 4);
+        assert!(
+            table
+                .sort_headers
+                .iter()
+                .all(|region| region.x_end <= status_start || region.x_start > status_end)
+        );
+        for (region, (_, expected)) in table.issues.iter().zip(statuses) {
+            let row = table
+                .text
+                .lines()
+                .nth(region.lines.start)
+                .expect("issue row");
+            assert_eq!(row.split('│').nth(4).map(str::trim), Some(expected));
+        }
+    }
+
+    #[test]
     fn renders_wrapped_metadata_jst_and_sort_directions_without_control_sequences() {
         let mut ranked = issue(42, "title", "body");
         let mut details = crate::model::test_issue_details();
@@ -731,8 +831,8 @@ mod tests {
                 .skip(region.lines.start)
                 .take(region.lines.len())
             {
-                author.push_str(line.split('│').nth(4).unwrap_or("").trim());
-                assignees.push_str(line.split('│').nth(5).unwrap_or("").trim());
+                author.push_str(line.split('│').nth(5).unwrap_or("").trim());
+                assignees.push_str(line.split('│').nth(6).unwrap_or("").trim());
             }
         }
         assert_eq!(author.replace(' ', ""), "long_author_[31m日本語");
@@ -751,7 +851,7 @@ mod tests {
                 .issues
                 .first()
                 .and_then(|region| unassigned.text.lines().nth(region.lines.start))
-                .and_then(|line| line.split('│').nth(5))
+                .and_then(|line| line.split('│').nth(6))
                 .is_some_and(|cell| cell.trim() == "-")
         );
     }
@@ -806,6 +906,10 @@ mod tests {
                 let mut ranked = issue(42, "タイトル🙂", body);
                 ranked.score = 3.612_345;
                 ranked.prefix = prefix.to_owned();
+                ranked.issue.details = Some(crate::model::IssueDetails {
+                    status: Some(IssueStatus::Todo),
+                    ..crate::model::test_issue_details()
+                });
                 let output = render_next_json(&repository, Some(&ranked));
                 assert!(output.is_ok());
                 let Ok(output) = output else { return };
@@ -986,7 +1090,7 @@ mod tests {
     #[test]
     fn wraps_unicode_newlines_and_renders_empty_table() {
         let issue = issue(42, "タイトル🙂", "本文\n長い日本語");
-        for width in [80, 100, 120] {
+        for width in [90, 100, 120] {
             assert!(matches!(
                 render_table(std::slice::from_ref(&issue), width),
                 Ok(output) if output.lines().all(|line| line.width() == width)
@@ -1017,7 +1121,7 @@ mod tests {
             issue.readiness = readiness;
             issue
         });
-        for width in [95, 120] {
+        for width in [100, 120] {
             let table = render_issue_table(
                 &issues,
                 width,
@@ -1084,7 +1188,7 @@ mod tests {
             issue(42, "next", ""),
             issue(420, "last", ""),
         ];
-        for width in [80, 100, 120] {
+        for width in [90, 100, 120] {
             let table = render_issue_table(
                 &issues,
                 width,
@@ -1165,7 +1269,7 @@ mod tests {
                 issue(42, "タイトル│🙂", "本文\n\x1b[31m"),
                 issue(43, "next", "body"),
             ],
-            80,
+            90,
             &Ok(BTreeSet::new()),
             IssueSort::default(),
         )
@@ -1176,14 +1280,14 @@ mod tests {
             let highlighted = table.lines(Some(selected));
             for (line_index, (line, original)) in highlighted.iter().zip(&plain).enumerate() {
                 if region.lines.contains(&line_index) {
-                    assert_eq!(line.matches("\x1b[30;104m").count(), 7);
-                    assert_eq!(line.matches("\x1b[39;49m").count(), 7);
+                    assert_eq!(line.matches("\x1b[30;104m").count(), 8);
+                    assert_eq!(line.matches("\x1b[39;49m").count(), 8);
                     assert!(line.starts_with("│\x1b[30;104m "));
                     assert!(line.ends_with(" \x1b[39;49m│"));
-                    assert_eq!(line.matches("\x1b[39;49m│").count(), 7);
+                    assert_eq!(line.matches("\x1b[39;49m│").count(), 8);
                     let uncolored = line.replace("\x1b[30;104m", "").replace("\x1b[39;49m", "");
                     assert_eq!(&uncolored, original);
-                    assert_eq!(uncolored.width(), 80);
+                    assert_eq!(uncolored.width(), 90);
                 } else {
                     assert_eq!(line, original);
                 }
