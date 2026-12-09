@@ -292,18 +292,12 @@ impl std::fmt::Display for DisplayError {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn terminal_width() -> Result<usize, DisplayError> {
     terminal_dimensions().map(|(width, _)| width)
 }
 
 #[cfg(unix)]
-pub(crate) fn terminal_height() -> Result<usize, DisplayError> {
-    terminal_dimensions().map(|(_, height)| height)
-}
-
-#[cfg(unix)]
-fn terminal_dimensions() -> Result<(usize, usize), DisplayError> {
+pub(crate) fn terminal_dimensions() -> Result<(usize, usize), DisplayError> {
     let mut size = libc::winsize {
         ws_row: 0,
         ws_col: 0,
@@ -319,12 +313,7 @@ fn terminal_dimensions() -> Result<(usize, usize), DisplayError> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn terminal_width() -> Result<usize, DisplayError> {
-    Err(DisplayError::TerminalWidthUnavailable)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn terminal_height() -> Result<usize, DisplayError> {
+pub(crate) fn terminal_dimensions() -> Result<(usize, usize), DisplayError> {
     Err(DisplayError::TerminalWidthUnavailable)
 }
 
@@ -480,9 +469,104 @@ fn table_row<const COLUMNS: usize>(
     format!("│{}│", cells.collect::<Vec<_>>().join("│"))
 }
 
-pub(crate) fn render_all_issues(issues: &[IssueSummary]) -> String {
-    let headers = ["Repository", "Issue", "Title", "Status", "Updated"];
-    let mut widths = headers.map(UnicodeWidthStr::width);
+const SUMMARY_HEADERS: [&str; 5] = ["Repository", "Issue", "Title", "Status", "Updated"];
+
+pub(crate) struct SummaryTable<'a> {
+    pub(crate) text: String,
+    issues: Vec<SummaryIssueRegion<'a>>,
+    widths: [usize; 5],
+}
+
+struct SummaryIssueRegion<'a> {
+    repository: &'a str,
+    row: IssueRegion,
+}
+
+impl<'a> SummaryTable<'a> {
+    pub(crate) fn line_count(&self) -> usize {
+        self.text.lines().count()
+    }
+
+    pub(crate) fn issue_at(
+        &self,
+        (x, y): (usize, usize),
+        scroll: usize,
+        height: usize,
+    ) -> Option<usize> {
+        if !(1..=height).contains(&y) {
+            return None;
+        }
+        let mut border = 1;
+        let inside_cell = self.widths.iter().any(|width| {
+            let left = border;
+            border += width + 3;
+            (left + 1..border).contains(&x)
+        });
+        if !inside_cell {
+            return None;
+        }
+        let row = scroll.checked_add(y - 1)?;
+        self.issues
+            .iter()
+            .position(|issue| issue.row.lines.contains(&row))
+    }
+
+    pub(crate) fn repository(&self, issue: usize) -> Option<&'a str> {
+        self.issues.get(issue).map(|issue| issue.repository)
+    }
+
+    pub(crate) fn highlighted_line(&self, issue: usize, line: usize) -> Option<&str> {
+        let row = &self.issues.get(issue)?.row;
+        let offset = line.checked_sub(row.lines.start)?;
+        row.highlighted.get(offset).map(String::as_str)
+    }
+}
+
+fn summary_widths(
+    widths: [usize; 5],
+    terminal_width: Option<usize>,
+) -> Result<[usize; 5], DisplayError> {
+    let [repository, number, title, status, date] = widths;
+    let fixed_width = number + status + date + SUMMARY_HEADERS.len() * 3 + 1;
+    let Some(width) = terminal_width else {
+        return Ok(widths);
+    };
+    let [repository_min, _, title_min, _, _] = SUMMARY_HEADERS.map(UnicodeWidthStr::width);
+    if width < fixed_width + repository_min + title_min {
+        return Err(DisplayError::TerminalWidthTooSmall { width });
+    }
+    let available = width - fixed_width;
+    let repository_width = if available >= repository + title {
+        repository
+    } else {
+        repository.min(
+            (available / 2)
+                .max(repository_min)
+                .max(available.saturating_sub(title)),
+        )
+    };
+    Ok([
+        repository_width,
+        number,
+        available - repository_width,
+        status,
+        date,
+    ])
+}
+
+fn wrap_summary_cell(value: String, width: usize) -> Vec<String> {
+    if value.width() <= width {
+        vec![value]
+    } else {
+        wrap_line(&value, width)
+    }
+}
+
+pub(crate) fn render_all_issues(
+    issues: &[IssueSummary],
+    terminal_width: Option<usize>,
+) -> Result<SummaryTable<'_>, DisplayError> {
+    let mut widths = SUMMARY_HEADERS.map(UnicodeWidthStr::width);
     let mut groups: Vec<(&str, Vec<[String; 5]>)> = Vec::new();
     for issue in issues {
         let status = match issue.status {
@@ -512,20 +596,100 @@ pub(crate) fn render_all_issues(issues: &[IssueSummary]) -> String {
         }
     }
 
+    let widths = summary_widths(widths, terminal_width)?;
     let separator = horizontal_rule('├', '┼', '┤', widths);
     let mut lines = vec![
         horizontal_rule('┌', '┬', '┐', widths),
-        table_row(headers, widths, false),
+        table_row(SUMMARY_HEADERS, widths, false),
     ];
-    for (_, rows) in groups {
+    let mut regions = Vec::with_capacity(issues.len());
+    for (repository, rows) in groups {
         lines.push(separator.clone());
-        lines.extend(
-            rows.iter()
-                .map(|cells| table_row(cells.each_ref().map(String::as_str), widths, false)),
-        );
+        let [repository_width, _, title_width, _, _] = widths;
+        for [repository_name, number, title, status, date] in rows {
+            let wrapped = [
+                wrap_summary_cell(repository_name, repository_width),
+                vec![number],
+                wrap_summary_cell(title, title_width),
+                vec![status],
+                vec![date],
+            ];
+            let height = wrapped.iter().map(Vec::len).max().unwrap_or(0);
+            let first_line = lines.len();
+            let mut highlighted = Vec::with_capacity(height);
+            for line in 0..height {
+                let values = wrapped
+                    .each_ref()
+                    .map(|cell| cell.get(line).map_or("", String::as_str));
+                lines.push(table_row(values, widths, false));
+                highlighted.push(table_row(values, widths, true));
+            }
+            regions.push(SummaryIssueRegion {
+                repository,
+                row: IssueRegion {
+                    lines: first_line..lines.len(),
+                    highlighted,
+                },
+            });
+        }
     }
     lines.push(horizontal_rule('└', '┴', '┘', widths));
-    lines.join("\n")
+    Ok(SummaryTable {
+        text: lines.join("\n"),
+        issues: regions,
+        widths,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn summary_clicks_follow_wrapped_issue_rows_and_scroll_offset() {
+    let updated_at = crate::model::IssueDate::parse("2026-12-08T23:00:00Z").expect("valid date");
+    let issues =
+        [("owner/first", "日本語の長い"), ("owner/next", "Other")].map(|(repository, title)| {
+            IssueSummary {
+                repository: repository.to_owned(),
+                number: 1,
+                title: title.to_owned(),
+                status: None,
+                updated_at: updated_at.clone(),
+            }
+        });
+    let width = 52;
+    let table = render_all_issues(&issues, Some(width)).expect("summary fits the terminal");
+    assert!(table.text.lines().all(|line| line.width() == width));
+    for (position, scroll, expected) in [
+        ((2, 2), 0, None),
+        ((2, 3), 0, None),
+        ((2, 4), 0, Some("owner/first")),
+        ((1, 4), 0, None),
+        ((14, 4), 0, None),
+        ((width, 4), 0, None),
+        ((2, 5), 0, None),
+        ((2, 3), 2, Some("owner/first")),
+        ((2, 4), 2, Some("owner/first")),
+        ((2, 4), 3, None),
+        ((2, 4), 4, Some("owner/next")),
+        ((width + 1, 4), 4, None),
+        ((2, 4), 5, None),
+    ] {
+        let repository = table
+            .issue_at(position, scroll, 4)
+            .and_then(|issue| table.repository(issue));
+        assert_eq!(repository, expected);
+    }
+
+    let wider = render_all_issues(&issues, Some(80)).expect("summary fits after resizing");
+    assert!(wider.text.lines().all(|line| line.width() == 80));
+    assert_eq!(wider.issue_at((2, 5), 0, 8), None);
+    assert_eq!(wider.issue_at((2, 6), 0, 8), Some(1));
+    assert!(
+        table
+            .highlighted_line(0, 3)
+            .is_some_and(|line| line.contains("\x1b[30;104m"))
+    );
+    assert!(table.highlighted_line(0, 4).is_some());
+    assert!(table.highlighted_line(0, 6).is_none());
 }
 
 #[cfg(test)]
@@ -544,7 +708,11 @@ fn renders_issue_summaries_in_repository_groups() {
         status,
         updated_at: updated_at.clone(),
     });
-    let table = render_all_issues(&issues);
+    let table = render_all_issues(&issues, None).expect("unbounded summary table");
+    assert_eq!(table.repository(1), Some("owner/b"));
+    assert!(table.highlighted_line(0, 4).is_none());
+    assert!(table.highlighted_line(1, 4).is_some());
+    let table = table.text;
     let rows: Vec<_> = table
         .lines()
         .filter(|line| line.starts_with('│'))
@@ -572,7 +740,9 @@ fn renders_issue_summaries_in_repository_groups() {
     assert!(table.lines().all(|line| line.width() == width));
     assert!(!table.contains('\x1b'));
     assert_eq!(
-        render_all_issues(&[])
+        render_all_issues(&[], None)
+            .expect("unbounded empty summary table")
+            .text
             .lines()
             .filter(|line| line.starts_with('│'))
             .count(),

@@ -15,7 +15,10 @@ GitHub リポジトリの Issues を見比べ、重要度の高い課題を探�
 | Backlog で重要度の高い課題を1件取得する | `gh-issues-triage next owner/repo --format json --status backlog` |
 | ヘルプを表示する | `gh-issues-triage -h` または `gh-issues-triage next -h` |
 
-引数なしの場合は、GitHub App で閲覧できるリポジトリから、更新日時が新しい Open Issue を全体で最大 100 件表示します。TypeSafe API キーとローカルリポジトリの設定は不要です。
+引数なしの場合は、GitHub App で閲覧できるリポジトリから、更新日時が新しい Open Issue を全体で最大 100 件表示します。端末では、Issue 行を左クリックすると対象リポジトリの一覧が開きます。集約一覧の表示に TypeSafe API キーやローカルリポジトリの設定は不要です。遷移先では、リポジトリを指定して起動した場合と同じ設定を使います。
+
+端末では集約一覧を画面幅に合わせ、マウスを重ねた Issue 行を強調します。リポジトリ一覧の左上にある `BACK` をクリックすると、集約一覧の元の位置に戻ります。
+集約一覧の左下にある `HELP` でヘルプを開き、`QUIT` で終了できます。
 
 `--status` には `backlog`、`todo`、`in-progress`、`in-review` を指定できます。指定すると、その GitHub ステータスの Open Issue を最大 100 件取得して判定します。
 
@@ -75,7 +78,7 @@ GitHub のトークンは macOS のキーチェーンまたは Linux の Secret 
 
 ### Issue からローカルブランチを作る
 
-ローカルにクローンしたリポジトリの親ディレクトリを、既存の絶対パスで設定します。たとえば `owner/repo` のクローンが `/path/to/dev_dir/repo` にある場合は、次のように設定します。
+ローカルにクローンしたリポジトリの親ディレクトリを、既存の絶対パスで設定します。例えば、`owner/repo` のクローンが `/path/to/dev_dir/repo` にある場合は、次のように設定します。
 
 ```sh
 gh-issues-triage config set-root /path/to/dev_dir

@@ -78,7 +78,7 @@ fn parse_status(value: &str) -> Result<IssueStatus, String> {
     }
 }
 
-fn parse_repository(value: &str) -> Result<RepositoryRef, String> {
+pub(crate) fn parse_repository(value: &str) -> Result<RepositoryRef, String> {
     let mut parts = value.split('/');
     let owner = parts.next().unwrap_or_default();
     let repo = parts.next().unwrap_or_default();
