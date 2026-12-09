@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::model::{IssueSort, IssueStatus, RankedIssue, RepositoryRef, SortColumn, branch_name};
+use crate::model::{
+    IssueSort, IssueStatus, IssueSummary, RankedIssue, RepositoryRef, SortColumn, branch_name,
+};
 
 const TABLE_COLUMNS: usize = 8;
 
@@ -452,19 +454,19 @@ fn pad_cell(value: &str, width: usize) -> String {
     format!("{value}{}", " ".repeat(width.saturating_sub(value.width())))
 }
 
-fn horizontal_rule(
+fn horizontal_rule<const COLUMNS: usize>(
     left: char,
     junction: char,
     right: char,
-    widths: [usize; TABLE_COLUMNS],
+    widths: [usize; COLUMNS],
 ) -> String {
     let cells = widths.map(|width| "─".repeat(width + 2));
     format!("{left}{}{right}", cells.join(&junction.to_string()))
 }
 
-fn table_row(
-    cells: [&str; TABLE_COLUMNS],
-    widths: [usize; TABLE_COLUMNS],
+fn table_row<const COLUMNS: usize>(
+    cells: [&str; COLUMNS],
+    widths: [usize; COLUMNS],
     highlighted: bool,
 ) -> String {
     let cells = cells.into_iter().zip(widths).map(|(cell, width)| {
@@ -476,6 +478,106 @@ fn table_row(
         }
     });
     format!("│{}│", cells.collect::<Vec<_>>().join("│"))
+}
+
+pub(crate) fn render_all_issues(issues: &[IssueSummary]) -> String {
+    let headers = ["Repository", "Issue", "Title", "Status", "Updated"];
+    let mut widths = headers.map(UnicodeWidthStr::width);
+    let mut groups: Vec<(&str, Vec<[String; 5]>)> = Vec::new();
+    for issue in issues {
+        let status = match issue.status {
+            Some(IssueStatus::Backlog) => "Backlog",
+            Some(IssueStatus::Todo) => "Todo",
+            Some(IssueStatus::InProgress) => "In progress",
+            Some(IssueStatus::InReview) => "In review",
+            None => "",
+        };
+        let cells = [
+            issue.repository.replace(char::is_control, " "),
+            format!("#{}", issue.number),
+            issue.title.replace(char::is_control, " "),
+            status.to_owned(),
+            issue.updated_at.jst_date.clone(),
+        ];
+        for (width, cell) in widths.iter_mut().zip(&cells) {
+            *width = (*width).max(cell.width());
+        }
+        if let Some((_, rows)) = groups
+            .iter_mut()
+            .find(|(name, _)| *name == issue.repository)
+        {
+            rows.push(cells);
+        } else {
+            groups.push((&issue.repository, vec![cells]));
+        }
+    }
+
+    let separator = horizontal_rule('├', '┼', '┤', widths);
+    let mut lines = vec![
+        horizontal_rule('┌', '┬', '┐', widths),
+        table_row(headers, widths, false),
+    ];
+    for (_, rows) in groups {
+        lines.push(separator.clone());
+        lines.extend(
+            rows.iter()
+                .map(|cells| table_row(cells.each_ref().map(String::as_str), widths, false)),
+        );
+    }
+    lines.push(horizontal_rule('└', '┴', '┘', widths));
+    lines.join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn renders_issue_summaries_in_repository_groups() {
+    let updated_at = crate::model::IssueDate::parse("2026-12-08T23:00:00Z").expect("valid date");
+    let issues = [
+        ("owner/b", 4, "日本語\x1b", Some(IssueStatus::InReview)),
+        ("owner/a", 2, "Second", None),
+        ("owner/b", 3, "Older", Some(IssueStatus::InProgress)),
+    ]
+    .map(|(repository, number, title, status)| IssueSummary {
+        repository: repository.to_owned(),
+        number,
+        title: title.to_owned(),
+        status,
+        updated_at: updated_at.clone(),
+    });
+    let table = render_all_issues(&issues);
+    let rows: Vec<_> = table
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .map(|line| {
+            line.trim_matches('│')
+                .split('│')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            vec!["Repository", "Issue", "Title", "Status", "Updated"],
+            vec!["owner/b", "#4", "日本語", "In review", "2026-12-09"],
+            vec!["owner/b", "#3", "Older", "In progress", "2026-12-09"],
+            vec!["owner/a", "#2", "Second", "", "2026-12-09"],
+        ]
+    );
+    assert_eq!(
+        table.lines().filter(|line| line.starts_with('├')).count(),
+        2
+    );
+    let width = table.lines().next().map_or(0, UnicodeWidthStr::width);
+    assert!(table.lines().all(|line| line.width() == width));
+    assert!(!table.contains('\x1b'));
+    assert_eq!(
+        render_all_issues(&[])
+            .lines()
+            .filter(|line| line.starts_with('│'))
+            .count(),
+        1
+    );
 }
 
 fn branch_number_cell(

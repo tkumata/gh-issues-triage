@@ -21,7 +21,7 @@ mod presentation;
 use auth::AuthError;
 use cli::{Command, USAGE, parse_args};
 use credentials::CredentialError;
-use github::{GithubError, fetch_issues};
+use github::{GithubError, fetch_all_issues, fetch_issues};
 use jev::{JevError, triage_issues, typesafe_api_key};
 use model::{
     IssueSort, IssueStatus, RankedIssue, RepositoryRef, SortColumn, branch_name, next_ready_issue,
@@ -29,8 +29,8 @@ use model::{
 };
 use presentation::{
     CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable,
-    render_issue_table, render_next_json, render_search_input, render_search_results,
-    search_button_start, terminal_height, terminal_width,
+    render_all_issues, render_issue_table, render_next_json, render_search_input,
+    render_search_results, search_button_start, terminal_height, terminal_width,
 };
 
 const USER_AGENT: &str = "gh-issues-triage/0.1.0";
@@ -131,16 +131,16 @@ struct CredentialRenewal<Refresh, Authorize> {
     authorize: Authorize,
 }
 
-fn fetch_authenticated_issues(
+fn fetch_authenticated_issues<T>(
     stored: Option<&credentials::Credentials>,
     notice: &mut dyn Write,
-    mut fetch: impl FnMut(&str) -> Result<Vec<model::Issue>, GithubError>,
+    mut fetch: impl FnMut(&str) -> Result<T, GithubError>,
     renewal: CredentialRenewal<
         impl FnOnce(&str) -> Result<auth::TokenSet, AuthError>,
         impl FnOnce(&mut dyn Write) -> Result<credentials::Credentials, AppError>,
     >,
     save: impl FnOnce(&credentials::Credentials) -> Result<(), CredentialError>,
-) -> Result<Vec<model::Issue>, AppError> {
+) -> Result<T, AppError> {
     let CredentialRenewal { refresh, authorize } = renewal;
     let refresh_token = if let Some(stored) = stored {
         match fetch(&stored.access_token) {
@@ -176,6 +176,31 @@ fn fetch_authenticated_issues(
     Ok(fetch(&renewed.access_token)?)
 }
 
+fn load_authenticated_issues<T>(
+    client: &Client,
+    notice: &mut impl Write,
+    fetch: impl FnMut(&str) -> Result<T, GithubError>,
+) -> Result<T, AppError> {
+    let stored = match credentials::load_credentials() {
+        Ok(credentials) => Some(credentials),
+        Err(CredentialError::NotLoggedIn) => None,
+        Err(error) => return Err(AppError::Credential(error)),
+    };
+    fetch_authenticated_issues(
+        stored.as_ref(),
+        notice,
+        fetch,
+        CredentialRenewal {
+            refresh: |refresh_token: &str| {
+                let client_id = auth::client_id()?;
+                auth::refresh_access_token(client, &client_id, refresh_token)
+            },
+            authorize: |notice: &mut dyn Write| device_authorize(client, notice),
+        },
+        credentials::save_credentials,
+    )
+}
+
 fn load_ranked_issues(
     repository: &RepositoryRef,
     notice: &mut impl Write,
@@ -183,29 +208,22 @@ fn load_ranked_issues(
     status: Option<IssueStatus>,
 ) -> Result<Vec<RankedIssue>, AppError> {
     let client = http_client()?;
-    let stored = match credentials::load_credentials() {
-        Ok(credentials) => Some(credentials),
-        Err(CredentialError::NotLoggedIn) => None,
-        Err(error) => return Err(AppError::Credential(error)),
-    };
-    let issues = fetch_authenticated_issues(
-        stored.as_ref(),
-        notice,
-        |token| fetch_issues(&client, token, repository, include_details, status),
-        CredentialRenewal {
-            refresh: |refresh_token: &str| {
-                let client_id = auth::client_id()?;
-                auth::refresh_access_token(&client, &client_id, refresh_token)
-            },
-            authorize: |notice: &mut dyn Write| device_authorize(&client, notice),
-        },
-        credentials::save_credentials,
-    )?;
+    let issues = load_authenticated_issues(&client, notice, |token| {
+        fetch_issues(&client, token, repository, include_details, status)
+    })?;
     if issues.is_empty() {
         Ok(triage_issues(&client, "", issues)?)
     } else {
         Ok(triage_issues(&client, &typesafe_api_key()?, issues)?)
     }
+}
+
+fn run_all_issues() -> Result<(), AppError> {
+    let client = http_client()?;
+    let issues = load_authenticated_issues(&client, &mut io::stderr(), |token| {
+        fetch_all_issues(&client, token)
+    })?;
+    write_line(&mut io::stdout().lock(), &render_all_issues(&issues))
 }
 
 fn run_repository(repository: &RepositoryRef, status: Option<IssueStatus>) -> Result<(), AppError> {
@@ -914,6 +932,7 @@ fn main() {
     };
     let result = match command {
         Command::Help => write_line(&mut io::stdout().lock(), USAGE),
+        Command::AllIssues => run_all_issues(),
         Command::Repository(repository, status) => run_repository(&repository, status),
         Command::Next(repository, status) => run_next(&repository, status),
         Command::SetRoot(root) => branch::set_root(&root).map_err(AppError::Interaction),
@@ -1210,7 +1229,7 @@ mod auth_tests {
         let result = fetch_authenticated_issues(
             Scenario::default().stored.as_ref(),
             &mut io::Cursor::new([]),
-            |_| Err(GithubError::HttpStatus { status: 401 }),
+            |_| Err::<Vec<model::Issue>, _>(GithubError::HttpStatus { status: 401 }),
             CredentialRenewal {
                 refresh: |_: &str| {
                     Err(AuthError::Failure(

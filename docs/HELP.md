@@ -12,14 +12,18 @@ header: " "
 
 # SYNOPSIS
 
+| **gh-issues-triage**
 | **gh-issues-triage** `<owner>/<repo>`
 | **gh-issues-triage next** `<owner>/<repo> --format json`
 | **gh-issues-triage config set-root** `<absolute-directory>`
-| **gh-issues-triage** `--help`
+| **gh-issues-triage** `-h` または `--help`
+| **gh-issues-triage next** `-h` または `--help`
 
 # DESCRIPTION
 
-GitHub リポジトリの Issue を重要度順に表示する。
+引数なしの場合、閲覧可能な Open Issue をリポジトリごとに表示する。
+更新日時が新しい Open Issue を最大 100 件表示する。
+リポジトリを指定した場合、Issue を重要度順に表示する。
 `next` は着手可能な Issue のうち、最も重要度が高い候補を JSON で返す。
 `config set-root` は、ローカルリポジトリの親ディレクトリを設定する。
 

@@ -58,7 +58,8 @@ GitHub Issue の認証、取得、判定、端末表示、ブランチ作成、J
 - 更新時の `incorrect_client_credentials` は、トークンの失効と断定しない。
 - 同エラーでは、アプリケーションは更新時に拒否された旨を表示する。
 - 同エラーでは、アプリケーションは再認証が必要である旨を表示する。
-- 認証案内は、一覧では標準出力、`next` では標準エラー出力へ出す。
+- 認証案内は、リポジトリ指定の一覧では標準出力へ出す。
+- 認証案内は、引数なしの一覧と `next` では標準エラー出力へ出す。
 - アプリケーションは、Device Flow を一度だけ開始する。
 - Device Flow 自体が失敗した場合、アプリケーションは失敗終了する。
 - Device Flow の再認証では、GitHub の応答の待機間隔と有効期限を使用する。
@@ -433,7 +434,7 @@ gh-issues-triage config set-root <directory>
 | 一覧またはダイアログ | Ctrl+C | 終了 |
 
 ダイアログ内の操作で、背後の一覧のショートカットやクリックを実行しない。
-`next` と `config set-root` は一覧やダイアログへ遷移しない。
+引数なしの一覧、`next`、`config set-root` は対話画面へ遷移しない。
 
 ## 5. インターフェース
 
@@ -455,20 +456,37 @@ gh-issues-triage config set-root <directory>
 ### CLI
 
 ```text
+gh-issues-triage
 gh-issues-triage <owner>/<repo> [--status <status>]
 gh-issues-triage next <owner>/<repo> --format json [--status <status>]
 gh-issues-triage config set-root <absolute-directory>
-gh-issues-triage --help
+gh-issues-triage [-h | --help]
+gh-issues-triage next [-h | --help]
 ```
 
 - owner と repo は空でない値とし、空白と余分なパス要素を拒否する。
 - `.` と `..` は、owner と repo に指定できない。
 - `--status` は1回だけ指定できる。値の欠落、未対応の値、重複は引数エラーとする。
-- `--help` は、バージョン、使い方、引数説明を表示する。
+- `-h` と `--help` は、バージョン、使い方、引数の説明を標準出力へ表示する。
+- ヘルプ以外の `next` では、`<owner>/<repo>` を必須とする。
 - 正常終了は `0`、引数不正は `2`、処理失敗は `1` とする。
 - 引数不正では、理由と使い方を標準エラー出力へ表示する。
 
 ### UI
+
+#### 引数なしの一覧
+
+- GitHub の `GET /issues` を `filter=all`、`state=open`、`sort=updated`、`direction=desc` で呼び出す。
+- Pull Request を除外し、Open Issue が 100 件に達するか最終ページを取得するまで読み取る。
+- 列順は `Repository`、`Issue`、`Title`、`Status`、`Updated` とする。
+- `Repository` は `repository.full_name`、`Issue` は `#番号` を表示する。
+- リポジトリの間に区切り線を表示する。
+- リポジトリは、所属 Issue の最新の更新順に並べる。所属 Issue は更新日時の降順に並べる。
+- `Status` は `Backlog`、`Todo`、`In progress`、`In review` を表示する。
+- `Status` が未設定または未知の値の場合、セルを空欄にする。
+- `Updated` は `updated_at` を日本標準時の `YYYY-MM-DD` で表示する。
+- 0 件の場合は、見出しだけの表を表示する。
+- CLI は表を標準出力へ表示して終了する。標準出力はリダイレクトできる。
 
 #### 一覧
 

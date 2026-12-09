@@ -2,16 +2,20 @@
 
 ![重要度順に並んだ Issue 一覧](docs/images/gh-issues-triage-screenshot.png)
 
-GitHub リポジトリの Issues を見比べ、重要度の高い課題を探すツールです。作成日時が新しい順に最大100件取得します。プルリクエストは除外します。
+GitHub リポジトリの Issues を見比べ、重要度の高い課題を探すツールです。プルリクエストは除外します。
 
-TypeSafe AI Jev に Issue の番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
+リポジトリを指定すると、作成日時が新しい Issue を最大 100 件取得します。TypeSafe AI Jev に番号・タイトル・本文を送り、重要度、仕様整理に必要な情報がそろっているか、ブランチ名の分類を判定します。
 
 | やりたいこと | コマンド |
 | --- | --- |
+| 閲覧できるリポジトリの Open Issue をまとめて表示する | `gh-issues-triage` |
 | Open Issue 一覧表示 | `gh-issues-triage owner/repo` |
 | 重要度の高い課題を1件取得する | `gh-issues-triage next owner/repo --format json` |
 | Todo の課題を一覧表示する | `gh-issues-triage owner/repo --status todo` |
 | Backlog で重要度の高い課題を1件取得する | `gh-issues-triage next owner/repo --format json --status backlog` |
+| ヘルプを表示する | `gh-issues-triage -h` または `gh-issues-triage next -h` |
+
+引数なしの場合は、GitHub App で閲覧できるリポジトリから、更新日時が新しい Open Issue を全体で最大 100 件表示します。TypeSafe API キーとローカルリポジトリの設定は不要です。
 
 `--status` には `backlog`、`todo`、`in-progress`、`in-review` を指定できます。指定すると、その GitHub ステータスの Open Issue を最大 100 件取得して判定します。
 
