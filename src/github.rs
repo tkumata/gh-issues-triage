@@ -2,7 +2,7 @@ use reqwest::{blocking::Client, header::ACCEPT};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::model::{Issue, IssueDate, IssueDetails, IssueStatus, RepositoryRef};
+use crate::model::{Issue, IssueDate, IssueDetails, IssueStatus, IssueSummary, RepositoryRef};
 
 const GITHUB_ISSUES_URL: &str = "https://api.github.com/repos";
 const MAX_ISSUES: usize = 100;
@@ -12,6 +12,7 @@ const GITHUB_PAGE_SIZE: u32 = 100;
 pub(crate) enum GithubError {
     HttpRequest { timeout: bool },
     HttpStatus { status: u16 },
+    RepositoryNotFound,
     InvalidJson,
     InvalidResponse,
 }
@@ -26,14 +27,11 @@ impl std::fmt::Display for GithubError {
                 formatter.write_str("GitHub issues request failed")
             }
             Self::HttpStatus { status } => {
-                if *status == 404 {
-                    formatter.write_str(
-                        "GitHub repository was not found or the saved token has no access; install the GitHub App on the repository (HTTP 404)",
-                    )
-                } else {
-                    write!(formatter, "GitHub issues returned HTTP {status}")
-                }
+                write!(formatter, "GitHub issues returned HTTP {status}")
             }
+            Self::RepositoryNotFound => formatter.write_str(
+                "GitHub repository was not found or the saved token has no access; install the GitHub App on the repository (HTTP 404)",
+            ),
             Self::InvalidJson => formatter.write_str("GitHub issues returned invalid JSON"),
             Self::InvalidResponse => {
                 formatter.write_str("GitHub issues returned an invalid response")
@@ -185,27 +183,82 @@ pub(crate) fn fetch_issues(
     include_details: bool,
     issue_status: Option<IssueStatus>,
 ) -> Result<Vec<Issue>, GithubError> {
+    collect_issue_pages(
+        |page| fetch_issue_page(client, token, &github_issues_page_url(repository, page)),
+        |issues, page_items| {
+            append_github_issues(issues, page_items, include_details, issue_status)
+        },
+    )
+    .map_err(|error| match error {
+        GithubError::HttpStatus { status: 404 } => GithubError::RepositoryNotFound,
+        other => other,
+    })
+}
+
+pub(crate) fn fetch_all_issues(
+    client: &Client,
+    token: &str,
+) -> Result<Vec<IssueSummary>, GithubError> {
+    collect_issue_pages(
+        |page| fetch_issue_page(client, token, &all_issues_page_url(page)),
+        append_issue_summaries,
+    )
+}
+
+fn all_issues_page_url(page: u32) -> String {
+    format!(
+        "https://api.github.com/issues?filter=all&state=open&sort=updated&direction=desc&per_page={GITHUB_PAGE_SIZE}&page={page}"
+    )
+}
+
+fn append_issue_summaries(
+    issues: &mut Vec<IssueSummary>,
+    page_items: Vec<GithubIssueResponse>,
+) -> Result<(), GithubError> {
+    let remaining = MAX_ISSUES - issues.len();
+    for item in page_items
+        .into_iter()
+        .filter(|item| item.pull_request.is_none())
+        .take(remaining)
+    {
+        let repository = item
+            .details
+            .get("repository")
+            .and_then(|repository| repository.get("full_name"))
+            .and_then(Value::as_str)
+            .filter(|name| {
+                name.split_once('/').is_some_and(|(owner, repo)| {
+                    !owner.is_empty() && !repo.is_empty() && !repo.contains('/')
+                })
+            })
+            .ok_or(GithubError::InvalidResponse)?;
+        let updated_at = item
+            .details
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .and_then(IssueDate::parse)
+            .ok_or(GithubError::InvalidResponse)?;
+        issues.push(IssueSummary {
+            repository: repository.to_owned(),
+            number: item.number,
+            title: item.title,
+            status: parse_issue_status(item.details.get("status"))?,
+            updated_at,
+        });
+    }
+    Ok(())
+}
+
+fn collect_issue_pages<T>(
+    mut fetch_page: impl FnMut(u32) -> Result<Vec<GithubIssueResponse>, GithubError>,
+    mut append_issues: impl FnMut(&mut Vec<T>, Vec<GithubIssueResponse>) -> Result<(), GithubError>,
+) -> Result<Vec<T>, GithubError> {
     let mut issues = Vec::with_capacity(MAX_ISSUES);
     let mut page = 1;
     while issues.len() < MAX_ISSUES {
-        let response = client
-            .get(github_issues_page_url(repository, page))
-            .bearer_auth(token)
-            .header(ACCEPT, "application/vnd.github+json")
-            .send()
-            .map_err(|error| GithubError::HttpRequest {
-                timeout: error.is_timeout(),
-            })?;
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            return Err(GithubError::HttpStatus { status });
-        }
-        let body = response.text().map_err(|error| GithubError::HttpRequest {
-            timeout: error.is_timeout(),
-        })?;
-        let page_items = parse_github_issues_page(&body)?;
+        let page_items = fetch_page(page)?;
         let page_len = page_items.len();
-        append_github_issues(&mut issues, page_items, include_details, issue_status)?;
+        append_issues(&mut issues, page_items)?;
         if page_len < GITHUB_PAGE_SIZE as usize {
             break;
         }
@@ -214,10 +267,94 @@ pub(crate) fn fetch_issues(
     Ok(issues)
 }
 
+fn fetch_issue_page(
+    client: &Client,
+    token: &str,
+    url: &str,
+) -> Result<Vec<GithubIssueResponse>, GithubError> {
+    let response = client
+        .get(url)
+        .bearer_auth(token)
+        .header(ACCEPT, "application/vnd.github+json")
+        .send()
+        .map_err(|error| GithubError::HttpRequest {
+            timeout: error.is_timeout(),
+        })?;
+    if !response.status().is_success() {
+        return Err(GithubError::HttpStatus {
+            status: response.status().as_u16(),
+        });
+    }
+    let body = response.text().map_err(|error| GithubError::HttpRequest {
+        timeout: error.is_timeout(),
+    })?;
+    parse_github_issues_page(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn summary_response(number: u64) -> Value {
+        json!({
+            "number": number,
+            "title": "Issue",
+            "repository": {"full_name": "octo-org/widgets"},
+            "status": {"name": "In review"},
+            "updated_at": "2026-12-08T23:00:00Z"
+        })
+    }
+
+    #[test]
+    fn collects_latest_open_issue_summaries_across_pages() {
+        let mut pages = Vec::new();
+        let issues = collect_issue_pages(
+            |page| {
+                pages.push(page);
+                let items = if page == 1 {
+                    let mut items: Vec<_> = (2..=100).rev().map(summary_response).collect();
+                    items.insert(0, json!({"number": 101, "title": "PR", "pull_request": {}}));
+                    items
+                } else {
+                    vec![summary_response(1), summary_response(0)]
+                };
+                parse_github_issues_page(&json!(items).to_string())
+            },
+            append_issue_summaries,
+        )
+        .expect("valid issue summary pages");
+        assert_eq!(
+            all_issues_page_url(2),
+            "https://api.github.com/issues?filter=all&state=open&sort=updated&direction=desc&per_page=100&page=2"
+        );
+        assert_eq!(pages, [1, 2]);
+        assert!(issues.iter().map(|issue| issue.number).eq((1..=100).rev()));
+        assert!(issues.first().is_some_and(|issue| {
+            issue.repository == "octo-org/widgets"
+                && issue.status == Some(IssueStatus::InReview)
+                && issue.updated_at.jst_date == "2026-12-09"
+        }));
+    }
+
+    #[test]
+    fn distinguishes_empty_summaries_from_malformed_responses() {
+        let empty = collect_issue_pages(|_| parse_github_issues_page("[]"), append_issue_summaries)
+            .expect("valid empty response");
+        assert_eq!(empty, []);
+        for field in ["repository", "updated_at", "status"] {
+            let mut issue = summary_response(1);
+            *issue.get_mut(field).expect("fixture field") = json!(false);
+            let result = collect_issue_pages(
+                |_| parse_github_issues_page(&json!([issue]).to_string()),
+                append_issue_summaries,
+            );
+            assert!(
+                matches!(result, Err(GithubError::InvalidResponse)),
+                "{field}"
+            );
+        }
+    }
 
     fn metadata_response() -> Value {
         json!({"number":42,"title":"issue","body":null,
@@ -345,10 +482,14 @@ mod tests {
 
     #[test]
     fn explains_missing_repository_or_token_access_for_not_found() {
-        let message = GithubError::HttpStatus { status: 404 }.to_string();
+        let message = GithubError::RepositoryNotFound.to_string();
         assert!(message.contains("repository was not found"));
         assert!(message.contains("saved token has no access"));
         assert!(message.contains("install the GitHub App"));
+        assert_eq!(
+            GithubError::HttpStatus { status: 404 }.to_string(),
+            "GitHub issues returned HTTP 404"
+        );
     }
 
     #[test]

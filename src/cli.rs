@@ -4,22 +4,26 @@ pub(crate) const USAGE: &str = concat!(
     "gh-issues-triage ",
     env!("CARGO_PKG_VERSION"),
     "\n\n使い方:\n",
+    "  gh-issues-triage\n",
     "  gh-issues-triage <owner>/<repo> [--status <status>]\n",
     "  gh-issues-triage next <owner>/<repo> --format json [--status <status>]\n",
     "  gh-issues-triage config set-root <absolute-directory>\n",
-    "  gh-issues-triage --help\n",
+    "  gh-issues-triage [-h | --help]\n",
+    "  gh-issues-triage next [-h | --help]\n",
     "\n引数:\n",
+    "  引数なし                         閲覧可能なリポジトリの Open Issue を一覧表示\n",
     "  <owner>/<repo>                 GitHub アカウント / GitHub リポジトリ名\n",
     "  next <owner>/<repo> --format json  着手可能な最重要 Issue を JSON で出力\n",
     "  --status <status>              Open Issue をステータスで絞り込み\n",
     "                                  backlog, todo, in-progress, in-review\n",
     "  config set-root <directory>    リポジトリの親ディレクトリ (初回に一度設定が必要)\n",
-    "  --help                         このヘルプを表示"
+    "  -h, --help                     このヘルプを表示"
 );
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Help,
+    AllIssues,
     Repository(RepositoryRef, Option<IssueStatus>),
     Next(RepositoryRef, Option<IssueStatus>),
     SetRoot(std::path::PathBuf),
@@ -27,8 +31,11 @@ pub(crate) enum Command {
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Command, String> {
     match args {
-        [help] if help == "--help" => Ok(Command::Help),
-        [] => Err("a command or repository is required".to_owned()),
+        [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
+        [next, help] if next == "next" && matches!(help.as_str(), "-h" | "--help") => {
+            Ok(Command::Help)
+        }
+        [] => Ok(Command::AllIssues),
         [value] => Ok(Command::Repository(parse_repository(value)?, None)),
         [repository, status, value] if status == "--status" => Ok(Command::Repository(
             parse_repository(repository)?,
@@ -71,7 +78,7 @@ fn parse_status(value: &str) -> Result<IssueStatus, String> {
     }
 }
 
-fn parse_repository(value: &str) -> Result<RepositoryRef, String> {
+pub(crate) fn parse_repository(value: &str) -> Result<RepositoryRef, String> {
     let mut parts = value.split('/');
     let owner = parts.next().unwrap_or_default();
     let repo = parts.next().unwrap_or_default();
@@ -120,7 +127,10 @@ mod tests {
 
     #[test]
     fn accepts_help() {
-        assert_eq!(parse_args(&args(&["--help"])), Ok(Command::Help));
+        for flag in ["-h", "--help"] {
+            assert_eq!(parse_args(&args(&[flag])), Ok(Command::Help));
+            assert_eq!(parse_args(&args(&["next", flag])), Ok(Command::Help));
+        }
         assert!(parse_args(&args(&["--help", "extra"])).is_err());
     }
 
@@ -138,6 +148,7 @@ mod tests {
         );
         for values in [
             vec!["next"],
+            vec!["next", "--format", "json"],
             vec!["next", "owner/repo"],
             vec!["next", "owner/repo", "--format"],
             vec!["next", "owner/repo", "--format", "text"],
@@ -202,8 +213,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_or_extra_arguments() {
-        assert!(parse_args(&args(&[])).is_err());
+    fn only_an_empty_argument_list_selects_all_issues() {
+        assert_eq!(parse_args(&[]), Ok(Command::AllIssues));
+        assert!(parse_args(&args(&["--status", "todo"])).is_err());
         assert!(parse_args(&args(&["login", "extra"])).is_err());
     }
 }

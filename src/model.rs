@@ -93,6 +93,15 @@ pub(crate) struct Issue {
     pub(crate) details: Option<IssueDetails>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct IssueSummary {
+    pub(crate) repository: String,
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) status: Option<IssueStatus>,
+    pub(crate) updated_at: IssueDate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssueDetails {
     pub(crate) status: Option<IssueStatus>,
