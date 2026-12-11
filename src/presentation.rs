@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -252,6 +252,7 @@ pub(crate) fn render_search_results(
 
 pub(crate) struct RenderedTable {
     pub(crate) text: String,
+    pub(crate) header_line: usize,
     pub(crate) issues: Vec<IssueRegion>,
     pub(crate) branch_errors: Vec<String>,
     pub(crate) sort_headers: Vec<SortRegion>,
@@ -469,7 +470,21 @@ fn table_row<const COLUMNS: usize>(
     format!("│{}│", cells.collect::<Vec<_>>().join("│"))
 }
 
+pub(crate) fn style_table_line(line: &str, is_header: bool) -> Cow<'_, str> {
+    if !is_header {
+        return Cow::Borrowed(line);
+    }
+    let colored = line
+        .trim_matches('│')
+        .split('│')
+        .map(|cell| format!("\x1b[38;2;8;124;181m{cell}\x1b[39m"))
+        .collect::<Vec<_>>()
+        .join("│");
+    Cow::Owned(format!("│{colored}│"))
+}
+
 const SUMMARY_HEADERS: [&str; 5] = ["Repository", "Issue", "Title", "Status", "Updated"];
+pub(crate) const SUMMARY_HEADER_LINE: usize = 1;
 
 pub(crate) struct SummaryTable<'a> {
     pub(crate) text: String,
@@ -966,12 +981,14 @@ pub(crate) fn render_issue_table(
         .map(|line| pad_cell(&line, width))
         .collect::<Vec<_>>();
     lines.push(horizontal_rule('┌', '┬', '┐', widths));
-    let (header, sort_headers) = table_header(widths, sort, lines.len());
+    let header_line = lines.len();
+    let (header, sort_headers) = table_header(widths, sort, header_line);
     lines.push(header);
     if issues.is_empty() {
         lines.push(horizontal_rule('└', '┴', '┘', widths));
         return Ok(RenderedTable {
             text: lines.join("\n"),
+            header_line,
             issues: Vec::new(),
             branch_errors: branch_errors(branches, width),
             sort_headers,
@@ -991,6 +1008,7 @@ pub(crate) fn render_issue_table(
     debug_assert!(lines.iter().all(|line| line.width() == width));
     Ok(RenderedTable {
         text: lines.join("\n"),
+        header_line,
         issues: issue_regions,
         branch_errors: branch_errors(branches, width),
         sort_headers,

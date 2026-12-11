@@ -3,6 +3,9 @@ set -euo pipefail
 
 AGENT="${1:-codex}"
 
+PROJECT_ROOT="$(git rev-parse --show-toplevel)"
+cd "${PROJECT_ROOT}"
+
 STATE_DIR=".agent-hooks/state"
 STATE_FILE="${STATE_DIR}/pipeline_state"
 LOG_DIR="${STATE_DIR}/logs"
@@ -39,11 +42,14 @@ load_state() {
 }
 
 save_state() {
+  local temporary
+  temporary="$(mktemp "${STATE_FILE}.XXXXXX")"
   {
     printf 'phase=%s\n' "${PHASE}"
     printf 'check_fingerprint=%s\n' "${CHECK_FINGERPRINT}"
     printf 'validated_fingerprint=%s\n' "${VALIDATED_FINGERPRINT}"
-  } > "${STATE_FILE}"
+  } > "${temporary}"
+  mv -f "${temporary}" "${STATE_FILE}"
 }
 
 has_rust_changes() {
@@ -66,12 +72,17 @@ run_and_log() {
   local name="$1"
   local cmd="$2"
   local log="${LOG_DIR}/${name}.log"
+  local temporary
+  local status=0
+  temporary="$(mktemp "${STATE_DIR}/.${name}-log.XXXXXX")" || return 1
 
   {
     echo "\$ ${cmd}"
     echo
     bash -lc "${cmd}"
-  } >"${log}" 2>&1
+  } >"${temporary}" 2>&1 || status=$?
+  mv -f "${temporary}" "${log}" || return 1
+  return "${status}"
 }
 
 emit_continue() {

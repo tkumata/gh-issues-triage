@@ -28,9 +28,10 @@ use model::{
     branch_name, next_ready_issue, search_issues,
 };
 use presentation::{
-    CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable, SummaryTable,
-    render_all_issues, render_issue_table, render_next_json, render_search_input,
-    render_search_results, search_button_start, terminal_dimensions, terminal_width,
+    CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable,
+    SUMMARY_HEADER_LINE, SummaryTable, render_all_issues, render_issue_table, render_next_json,
+    render_search_input, render_search_results, search_button_start, style_table_line,
+    terminal_dimensions, terminal_width,
 };
 
 const USER_AGENT: &str = "gh-issues-triage/0.1.0";
@@ -231,7 +232,7 @@ fn run_all_issues() -> Result<(), AppError> {
     if !interactive || issues.is_empty() {
         let width = interactive.then(terminal_width).transpose()?;
         let table = render_all_issues(&issues, width)?;
-        return write_line(&mut io::stdout().lock(), &table.text);
+        return write_table(&table.text, SUMMARY_HEADER_LINE);
     }
 
     let mut terminal = TerminalMode::enter().map_err(AppError::Interaction)?;
@@ -269,7 +270,7 @@ fn run_repository(repository: &RepositoryRef, status: Option<IssueStatus>) -> Re
             &Ok(BTreeSet::new()),
             IssueSort::default(),
         )?;
-        return write_line(&mut io::stdout().lock(), &table.text);
+        return write_table(&table.text, table.header_line);
     }
     let dimensions = terminal_dimensions()?;
     let mut terminal = TerminalMode::enter().map_err(AppError::Interaction)?;
@@ -290,6 +291,18 @@ fn write_next_json(
 
 fn write_line(output: &mut impl Write, text: &str) -> Result<(), AppError> {
     writeln!(output, "{text}").map_err(AppError::Output)?;
+    output.flush().map_err(AppError::Output)
+}
+
+fn write_table(text: &str, header_line: usize) -> Result<(), AppError> {
+    let mut output = io::stdout().lock();
+    if !output.is_terminal() {
+        return write_line(&mut output, text);
+    }
+    for (index, line) in text.lines().enumerate() {
+        let line = style_table_line(line, index == header_line);
+        writeln!(output, "{line}").map_err(AppError::Output)?;
+    }
     output.flush().map_err(AppError::Output)
 }
 
@@ -819,7 +832,11 @@ fn draw_list_view(
     let max_scroll = table.text.lines().count().saturating_sub(viewport_rows);
     list.scroll = list.scroll.min(max_scroll);
     let highlighted = if dimmed { None } else { list.selected };
-    let lines = table.lines(highlighted);
+    let mut lines = table.lines(highlighted);
+    if let Some(header) = lines.get_mut(table.header_line) {
+        let styled = style_table_line(header, true);
+        *header = styled.into_owned();
+    }
     let content = lines
         .iter()
         .skip(list.scroll)
@@ -942,6 +959,7 @@ fn draw_summary_view(
                 let visible = highlighted
                     .and_then(|issue| table.highlighted_line(issue, scroll + index))
                     .unwrap_or(line);
+                let visible = style_table_line(visible, scroll + index == SUMMARY_HEADER_LINE);
                 write!(stdout, "\x1b[{};1H{visible}", index + 1).map_err(AppError::Output)?;
             }
         }
@@ -1618,6 +1636,8 @@ mod interaction_tests {
         );
         let output = String::from_utf8(output).expect("issue table is UTF-8");
         assert!(output.contains("\x1b[1;1H\x1b[2K\x1b[7m   BACK   \x1b[27m"));
+        assert!(output.contains("\x1b[4;1H\x1b[2K│\x1b[38;2;8;124;181m 重要度↓ \x1b[39m│"));
+        assert_eq!(output.matches("\x1b[38;2;8;124;181m").count(), 8);
         let button = ActionInput::Mouse { x: 2, y: 1 };
         assert!(viewport.back_clicked(button));
         let direct = ListViewport {
@@ -1741,6 +1761,8 @@ mod interaction_tests {
         let mut output = Vec::new();
         draw_summary_view(&mut output, &table, 3, (0, None), false).expect("summary draws");
         let output = String::from_utf8(output).expect("summary is UTF-8");
+        assert!(output.contains("\x1b[2;1H│\x1b[38;2;8;124;181m Repository \x1b[39m│"));
+        assert_eq!(output.matches("\x1b[38;2;8;124;181m").count(), 5);
         assert!(
             output.ends_with("\x1b[3;1H\x1b[2K\x1b[7m   HELP   \x1b[27m \x1b[7m   QUIT   \x1b[27m")
         );
