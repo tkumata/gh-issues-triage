@@ -28,10 +28,10 @@ use model::{
     branch_name, next_ready_issue, search_issues,
 };
 use presentation::{
-    CLOSE_BUTTON, CREATE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable,
-    SUMMARY_HEADER_LINE, SummaryTable, render_all_issues, render_issue_table, render_next_json,
-    render_search_input, render_search_results, search_button_start, style_table_line,
-    terminal_dimensions, terminal_width,
+    CLOSE_BUTTON, Dialog, DisplayError, LIST_BUTTONS, RenderedTable, SUMMARY_HEADER_LINE,
+    SummaryTable, render_all_issues, render_issue_table, render_next_json, render_search_input,
+    render_search_results, search_button_start, style_table_line, terminal_dimensions,
+    terminal_width,
 };
 
 const USER_AGENT: &str = "gh-issues-triage/0.1.0";
@@ -510,8 +510,9 @@ impl SearchState {
     }
 }
 
-const TERMINAL_RESTORE: &str = "\x1b[22m\x1b[?2004l\x1b[?1003l\x1b[?1000l\x1b[?1006l\x1b[?1049l";
-const TERMINAL_ENTER: &str = "\x1b[?1049h\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h";
+const TERMINAL_RESTORE: &str =
+    "\x1b[22m\x1b[?2004l\x1b[?1003l\x1b[?1000l\x1b[?1006l\x1b[?1049l\x1b[?25h";
+const TERMINAL_ENTER: &str = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h";
 
 fn parse_mouse_event(sequence: &str) -> Option<ActionInput> {
     let body = sequence.strip_prefix('<')?.strip_suffix('M')?;
@@ -626,17 +627,20 @@ fn wheel_scroll(input: ActionInput, scroll: usize, max_scroll: usize) -> usize {
 }
 
 const SUMMARY_BUTTON_COUNT: usize = 2;
+const LIST_SHORTCUTS: &[u8] = b"hqs";
 
 fn list_action(input: ActionInput, height: usize, button_count: usize) -> Option<u8> {
-    let buttons = LIST_BUTTONS.iter().zip(*b"hqs").take(button_count);
     match input {
         ActionInput::Quit => Some(b'q'),
-        ActionInput::Key(key) => buttons
-            .map(|(_, shortcut)| shortcut)
+        ActionInput::Key(key) => LIST_SHORTCUTS
+            .iter()
+            .copied()
+            .take(button_count)
             .find(|&shortcut| shortcut == key),
         ActionInput::Mouse { x, y } if y == height => {
             let mut start = 1;
-            for (button, key) in buttons {
+            let actions = LIST_SHORTCUTS.iter().copied().chain(std::iter::once(b'b'));
+            for (button, key) in LIST_BUTTONS.iter().zip(actions).take(button_count) {
                 if (start..start + button.len()).contains(&x) {
                     return Some(key);
                 }
@@ -663,8 +667,6 @@ fn list_buttons(button_count: usize, dimmed: bool) -> String {
         .join(" ")
 }
 
-const BACK_BUTTON: &str = "   BACK   ";
-
 #[derive(Clone, Copy)]
 struct ListViewport {
     height: usize,
@@ -672,31 +674,8 @@ struct ListViewport {
 }
 
 impl ListViewport {
-    fn back_clicked(self, input: ActionInput) -> bool {
-        self.back
-            && matches!(input, ActionInput::Mouse { x, y: 1 } if (1..=BACK_BUTTON.len()).contains(&x))
-    }
-
-    fn table_input(self, input: ActionInput) -> ActionInput {
-        if !self.back {
-            return input;
-        }
-        match input {
-            ActionInput::Mouse { x, y } => ActionInput::Mouse {
-                x,
-                y: y.saturating_sub(1),
-            },
-            ActionInput::Hover { x, y } => ActionInput::Hover {
-                x,
-                y: y.saturating_sub(1),
-            },
-            ActionInput::Wheel { x, y, down } => ActionInput::Wheel {
-                x,
-                y: y.saturating_sub(1),
-                down,
-            },
-            _ => input,
-        }
+    fn button_count(self) -> usize {
+        LIST_SHORTCUTS.len() + usize::from(self.back)
     }
 }
 
@@ -815,17 +794,8 @@ fn draw_list_view(
     dimmed: bool,
 ) -> Result<usize, String> {
     let mut footer = table.branch_errors.clone();
-    footer.push(list_buttons(LIST_BUTTONS.len(), dimmed));
-    let header = viewport.back.then(|| {
-        if dimmed {
-            BACK_BUTTON.to_owned()
-        } else {
-            format!("\x1b[7m{BACK_BUTTON}\x1b[27m")
-        }
-    });
-    let viewport_rows = viewport
-        .height
-        .saturating_sub(footer.len() + usize::from(viewport.back));
+    footer.push(list_buttons(viewport.button_count(), dimmed));
+    let viewport_rows = viewport.height.saturating_sub(footer.len());
     if viewport_rows == 0 {
         return Err("terminal is too short to show issue actions".to_owned());
     }
@@ -837,14 +807,13 @@ fn draw_list_view(
         let styled = style_table_line(header, true);
         *header = styled.into_owned();
     }
-    let content = lines
+    let frame = lines
         .iter()
         .skip(list.scroll)
         .map(String::as_str)
         .chain(std::iter::repeat(""))
         .take(viewport_rows)
         .chain(footer.iter().map(String::as_str));
-    let frame = header.as_deref().into_iter().chain(content);
     write!(stdout, "\x1b[2J\x1b[H").map_err(|error| error.to_string())?;
     if dimmed {
         write!(stdout, "\x1b[2m").map_err(|error| error.to_string())?;
@@ -866,9 +835,14 @@ fn show_issue(
     mut show: impl FnMut(&Dialog) -> Result<DialogResult, String>,
 ) -> Result<DialogResult, String> {
     let title = format!("#{} {}", issue.issue.number, issue.issue.title);
-    let body = format!("{}\n\nBranch: {}", issue.issue.body, branch_name(issue));
-    let dialog = Dialog::new(width, height, &title, &body, &[CLOSE_BUTTON, CREATE_BUTTON])
-        .map_err(|error| error.to_string())?;
+    let dialog = Dialog::issue(
+        width,
+        height,
+        &title,
+        &issue.issue.body,
+        &branch_name(issue),
+    )
+    .map_err(|error| error.to_string())?;
     let action = show(&dialog)?;
     if action != DialogResult::Primary {
         return Ok(action);
@@ -1130,10 +1104,8 @@ fn browse_issues(
             rows
         };
         let input = session.read_input()?;
-        if viewport.back_clicked(input) {
-            return Ok(ListExit::Back);
-        }
-        match list_action(input, height, LIST_BUTTONS.len()) {
+        match list_action(input, height, viewport.button_count()) {
+            Some(b'b') => return Ok(ListExit::Back),
             Some(b'q') => break,
             Some(key @ (b'h' | b's')) => {
                 draw_list_view(&mut session.stdout, &table, &mut list, viewport, true)?;
@@ -1152,7 +1124,6 @@ fn browse_issues(
             }
             _ => {}
         }
-        let input = viewport.table_input(input);
         if let Some(column) = sort_column_for(input, &table, list.scroll, viewport_rows) {
             list.sort_by(column, &mut visible);
             table = render_search_results(&visible, width, &branches, list.sort)
@@ -1557,6 +1528,7 @@ mod auth_tests {
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
+    use presentation::CREATE_BUTTON;
     use std::io::Cursor;
 
     fn issues() -> Vec<RankedIssue> {
@@ -1610,7 +1582,7 @@ mod interaction_tests {
         assert!(background.starts_with("\x1b[2m"));
         assert!(background.contains("issue 42"));
         assert!(background.contains("missing branch information"));
-        assert!(background.ends_with(&LIST_BUTTONS.join(" ")));
+        assert!(background.ends_with("   HELP       QUIT       SEARCH   "));
         assert!(!background.contains("\x1b[7m"));
         assert!(!background.contains("\x1b[30;104m"));
         assert!(overlay.contains(&format!("\x1b[7m{CLOSE_BUTTON}\x1b[27m")));
@@ -1621,7 +1593,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn back_button_reserves_the_top_row_only_on_the_nested_list() {
+    fn back_button_follows_search_only_on_the_nested_list() {
         let viewport = ListViewport {
             height: 24,
             back: true,
@@ -1632,24 +1604,27 @@ mod interaction_tests {
         let mut list = ListState::default();
         assert_eq!(
             draw_list_view(&mut output, &table, &mut list, viewport, false).ok(),
-            Some(22)
+            Some(23)
         );
         let output = String::from_utf8(output).expect("issue table is UTF-8");
-        assert!(output.contains("\x1b[1;1H\x1b[2K\x1b[7m   BACK   \x1b[27m"));
-        assert!(output.contains("\x1b[4;1H\x1b[2K│\x1b[38;2;8;124;181m 重要度↓ \x1b[39m│"));
+        assert!(output.ends_with("\x1b[7m   SEARCH   \x1b[27m \x1b[7m   BACK   \x1b[27m"));
+        assert!(output.contains("\x1b[3;1H\x1b[2K│\x1b[38;2;8;124;181m 重要度↓ \x1b[39m│"));
         assert_eq!(output.matches("\x1b[38;2;8;124;181m").count(), 8);
-        let button = ActionInput::Mouse { x: 2, y: 1 };
-        assert!(viewport.back_clicked(button));
+        let count = viewport.button_count();
+        assert_eq!(list_buttons(count, true), LIST_BUTTONS.join(" "));
         let direct = ListViewport {
             back: false,
             ..viewport
         };
-        assert!(!direct.back_clicked(button));
-        assert!(!viewport.back_clicked(ActionInput::Mouse { x: 2, y: 2 }));
-        assert_eq!(
-            viewport.table_input(ActionInput::Hover { x: 2, y: 4 }),
-            ActionInput::Hover { x: 2, y: 3 }
-        );
+        for x in 36..=45 {
+            let click = ActionInput::Mouse { x, y: 24 };
+            assert_eq!(list_action(click, 24, count), Some(b'b'));
+            assert_eq!(list_action(click, 24, direct.button_count()), None);
+        }
+        for (x, y) in [(46, 24), (2, 1)] {
+            assert_eq!(list_action(ActionInput::Mouse { x, y }, 24, count), None);
+        }
+        assert_eq!(list_action(ActionInput::Key(b'b'), 24, count), None);
     }
 
     #[test]
@@ -1663,7 +1638,7 @@ mod interaction_tests {
                 details: Some(crate::model::test_issue_details()),
                 number: 42,
                 title: "title".into(),
-                body: String::new(),
+                body: "## 見出し".into(),
             }],
             vec![(3.6, "fix".into(), model::Readiness::Yes)],
         );
@@ -1676,7 +1651,8 @@ mod interaction_tests {
         );
         assert!(
             matches!(serde_json::from_slice::<serde_json::Value>(&output),
-            Ok(value) if value.get("number") == Some(&serde_json::json!(42))
+            Ok(value) if value.get("body") == Some(&serde_json::json!("## 見出し"))
+                && value.get("number") == Some(&serde_json::json!(42))
                 && value.get("repository") == Some(&serde_json::json!("owner/repo")))
         );
         let mut empty = Vec::new();

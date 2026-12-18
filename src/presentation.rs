@@ -43,7 +43,8 @@ pub(crate) struct SortRegion {
 
 pub(crate) const SEARCH_BUTTON: &str = "   Search   ";
 
-pub(crate) const LIST_BUTTONS: [&str; 3] = ["   HELP   ", "   QUIT   ", "   SEARCH   "];
+pub(crate) const LIST_BUTTONS: [&str; 4] =
+    ["   HELP   ", "   QUIT   ", "   SEARCH   ", "   BACK   "];
 pub(crate) const CREATE_BUTTON: &str = " Create branch ";
 pub(crate) const CLOSE_BUTTON: &str = " Close ";
 
@@ -117,6 +118,39 @@ impl Dialog {
             text,
             buttons,
         )
+    }
+
+    pub(crate) fn issue(
+        width: usize,
+        height: usize,
+        title: &str,
+        body: &str,
+        branch: &str,
+    ) -> Result<Self, DisplayError> {
+        const BLUE: &str = "\x1b[38;2;97;175;239m";
+        const RED: &str = "\x1b[38;2;224;108;117m";
+
+        let mut dialog = Self::new(width, height, title, "", &[CLOSE_BUTTON, CREATE_BUTTON])?;
+        for line in format!("{body}\n\nBranch: {branch}").lines() {
+            let marker = line
+                .split_once(' ')
+                .map(|(prefix, _)| prefix)
+                .filter(|prefix| matches!(*prefix, "#" | "##" | "###"));
+            for (index, mut text) in wrap_line(line, dialog.width - 4).into_iter().enumerate() {
+                let width = text.width();
+                if let Some(marker) = marker {
+                    if index == 0 {
+                        text.insert_str(marker.len(), RED);
+                        text.insert_str(0, BLUE);
+                    } else {
+                        text.insert_str(0, RED);
+                    }
+                    text.push_str("\x1b[39m");
+                }
+                dialog.content.push(DialogLine { text, width });
+            }
+        }
+        Ok(dialog)
     }
 
     pub(crate) fn help(width: usize, height: usize) -> Result<Self, DisplayError> {
@@ -1241,6 +1275,32 @@ mod tests {
         }
         assert!(Dialog::search(100, 6).is_err());
         assert!(Dialog::search(49, 24).is_err());
+    }
+
+    #[test]
+    fn issue_heading_colors_follow_wrapped_text_and_stop_at_the_border() {
+        let blue = "\x1b[38;2;97;175;239m";
+        let red = "\x1b[38;2;224;108;117m";
+        let reset = "\x1b[39m";
+        for prefix in ["#", "##", "###"] {
+            let body = format!(
+                "{prefix} {}\x1b[31m\n#42\n#### text\nx # text",
+                "日".repeat(16)
+            );
+            let dialog = Dialog::issue(34, 11, "#42 title", &body, "fix/issue-42").expect("fits");
+            for scroll in 0..=dialog.max_scroll() {
+                let line = dialog.lines(scroll).remove(3);
+                let plain = line.replace(blue, "").replace(red, "").replace(reset, "");
+                assert_eq!(plain.width(), dialog.width);
+                assert!(!line.contains("\x1b[31m"));
+                match scroll {
+                    0 => assert!(line.starts_with(&format!("│ {blue}{prefix}{red} 日"))),
+                    1 => assert!(line.starts_with(&format!("│ {red}日"))),
+                    _ => assert!(!line.contains('\x1b')),
+                }
+                assert_eq!(line.contains(reset), scroll < 2);
+            }
+        }
     }
 
     #[test]
